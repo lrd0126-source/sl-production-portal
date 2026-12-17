@@ -1,5 +1,7 @@
 # SL전자 생산팀 업무 통합포털
 
+> **대시보드(업무 통합포털) 바로가기**: https://lrd0126-source.github.io/sl-production-portal/
+
 팀원들이 사내 업무 자동화 프로그램과 웹 도구를 한곳에서 검색·실행·다운로드하고, GitHub에서 함께 편집·배포할 수 있는 정적 웹 포털입니다.
 
 ## 주요 기능
@@ -33,7 +35,7 @@
 1. **GitHub Pages 활성화**
    - 저장소 상단 **Settings** → 좌측 메뉴 **Pages** 이동
    - **Build and deployment** → **Source**를 **`GitHub Actions`** 로 선택
-   - 이후 `main` 브랜치에 커밋될 때마다 `https://<계정명>.github.io/<저장소명>/` 주소로 자동 배포됩니다.
+   - 이후 `main` 브랜치에 커밋될 때마다 https://lrd0126-source.github.io/sl-production-portal/ 주소로 자동 배포됩니다.
 2. **팀원 초대 (함께 편집/배포)**
    - 저장소 상단 **Settings** → **Collaborators** → **Add people**에서 팀원 GitHub 계정을 추가합니다.
 
