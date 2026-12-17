@@ -51,8 +51,8 @@
       "summary": "에스엘전자 세탁기 사업부 생산집행 자동화",
       "description": "에스엘전자 세탁기 사업부 생산집행 업무를 자동화하는 프로그램입니다. ZIP 파일을 내려받은 뒤 압축을 풀어 사용하세요.",
       "updatedAt": "2026-12-09",
-      "url": "",
-      "notes": "대용량 파일은 저장소 생성 후 GitHub Releases(최대 2GB 지원)에 첨부하고 다운로드 링크를 data/programs.json의 url에 입력하세요."
+      "url": "./downloads/S7_Automation풀오토.zip",
+      "notes": "첨부 파일: S7_Automation풀오토.zip"
     },
     {
       "id": "internal-production-plan-automation",
