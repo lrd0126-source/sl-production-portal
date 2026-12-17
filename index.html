@@ -1,0 +1,219 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>업무 통합포털</title>
+  <link rel="stylesheet" href="./styles.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="topbar-inner">
+      <div class="brand">
+        <h1 id="portalTitle">업무 통합포털</h1>
+        <span id="totalCountBadge" class="count-pill">0건</span>
+      </div>
+      <div class="topbar-actions">
+        <button id="openAddModalBtn" type="button" class="btn btn-primary-light">+ 신규 등록</button>
+        <button id="refreshBtn" type="button" class="btn btn-outline-light">새로고침</button>
+      </div>
+    </div>
+  </header>
+
+  <main class="container">
+    <section class="hero">
+      <div class="hero-text">
+        <h2>프로그램 찾기</h2>
+        <p id="portalSubtitle">웹 프로그램은 새 창에서 열립니다. ZIP 파일은 내려받은 뒤 압축을 풀어 사용하세요.</p>
+      </div>
+      <div class="kpi-strip" id="kpiStrip" aria-label="프로그램 현황 요약">
+        <div class="kpi-chip">
+          <span class="kpi-label">전체</span>
+          <strong id="kpiTotal">0</strong>
+        </div>
+        <div class="kpi-chip kpi-active">
+          <span class="kpi-label">운영중</span>
+          <strong id="kpiActive">0</strong>
+        </div>
+        <div class="kpi-chip kpi-dev">
+          <span class="kpi-label">개발중</span>
+          <strong id="kpiDev">0</strong>
+        </div>
+        <div class="kpi-chip kpi-maint">
+          <span class="kpi-label">점검중</span>
+          <strong id="kpiMaint">0</strong>
+        </div>
+      </div>
+    </section>
+
+    <section class="toolbar" aria-label="검색 및 필터">
+      <div class="search-box">
+        <input
+          id="searchInput"
+          type="search"
+          placeholder="프로그램명, 기능, 개발자 검색"
+          aria-label="프로그램명, 기능, 개발자 검색"
+        />
+      </div>
+
+      <div class="filter-group">
+        <select id="categoryFilter" aria-label="분류 필터">
+          <option value="">전체 분류</option>
+        </select>
+
+        <select id="typeFilter" aria-label="유형 필터">
+          <option value="">전체 유형</option>
+        </select>
+
+        <select id="statusFilter" aria-label="상태 필터">
+          <option value="">전체 상태</option>
+        </select>
+
+        <div class="view-toggle" role="group" aria-label="보기 전환">
+          <button id="cardViewBtn" type="button" class="toggle-btn active">카드형</button>
+          <button id="tableViewBtn" type="button" class="toggle-btn">테이블형</button>
+        </div>
+      </div>
+    </section>
+
+    <div id="statusMessage" class="status-banner hidden" role="status"></div>
+
+    <section id="cardView" class="card-grid" aria-label="프로그램 카드 목록"></section>
+
+    <section id="tableView" class="table-wrapper hidden" aria-label="프로그램 테이블 목록">
+      <table class="program-table">
+        <thead>
+          <tr>
+            <th>분류 / 유형</th>
+            <th>상태</th>
+            <th>프로그램명</th>
+            <th>설명</th>
+            <th>개발자</th>
+            <th>등록일</th>
+            <th class="col-actions">작업</th>
+          </tr>
+        </thead>
+        <tbody id="tableBody"></tbody>
+      </table>
+    </section>
+
+    <section id="emptyState" class="empty-state hidden">
+      <p class="empty-title">조건에 맞는 프로그램이 없습니다.</p>
+      <p class="empty-desc">검색어나 필터 조건을 변경해 보세요.</p>
+      <button id="resetFiltersBtn" type="button" class="btn btn-outline">필터 초기화</button>
+    </section>
+  </main>
+
+  <!-- 상세보기 모달 -->
+  <div id="detailModal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="detailTitle">
+    <div class="modal-card">
+      <div class="modal-header">
+        <div class="modal-badges" id="detailBadges"></div>
+        <button type="button" class="icon-close" data-close-modal="detailModal" aria-label="닫기">&times;</button>
+      </div>
+      <h3 id="detailTitle" class="modal-title"></h3>
+      <p id="detailMeta" class="modal-meta"></p>
+      <div class="modal-body">
+        <div class="detail-section">
+          <h4>핵심 기능</h4>
+          <p id="detailSummary"></p>
+        </div>
+        <div class="detail-section">
+          <h4>상세 설명</h4>
+          <p id="detailDescription"></p>
+        </div>
+        <div class="detail-section" id="detailNotesWrap">
+          <h4>비고</h4>
+          <p id="detailNotes"></p>
+        </div>
+        <div class="detail-section" id="detailUrlWrap">
+          <h4>연결 주소</h4>
+          <p id="detailUrlText" class="mono-text"></p>
+        </div>
+      </div>
+      <div class="modal-footer">
+        <button type="button" class="btn btn-outline" data-close-modal="detailModal">닫기</button>
+        <a id="detailActionBtn" class="btn btn-navy" href="#" target="_blank" rel="noopener noreferrer">열기</a>
+      </div>
+    </div>
+  </div>
+
+  <!-- 신규 등록 도우미 모달 (GitHub 협업 편집용 JSON 생성기) -->
+  <div id="addModal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="addModalTitle">
+    <div class="modal-card modal-wide">
+      <div class="modal-header">
+        <h3 id="addModalTitle" class="modal-title">신규 프로그램 등록 도우미</h3>
+        <button type="button" class="icon-close" data-close-modal="addModal" aria-label="닫기">&times;</button>
+      </div>
+      <p class="modal-helper">
+        아래 항목을 입력하면 <code>data/programs.json</code>에 바로 붙여넣을 수 있는 JSON 코드가 생성됩니다.
+        GitHub에서 <code>data/programs.json</code>을 수정하고 커밋하면 GitHub Pages에 자동 배포됩니다.
+      </p>
+      <form id="addProgramForm" class="form-grid">
+        <label class="form-field">
+          <span>프로그램명 *</span>
+          <input name="title" type="text" required placeholder="예: 계획확인" />
+        </label>
+        <label class="form-field">
+          <span>개발자 *</span>
+          <input name="developer" type="text" required placeholder="예: 조성웅 부장" />
+        </label>
+        <label class="form-field">
+          <span>분류 *</span>
+          <input name="category" type="text" required placeholder="예: 생산팀, 물류" />
+        </label>
+        <label class="form-field">
+          <span>유형 *</span>
+          <select name="type">
+            <option value="웹">웹</option>
+            <option value="다운로드">다운로드</option>
+          </select>
+        </label>
+        <label class="form-field">
+          <span>상태 *</span>
+          <select name="status">
+            <option value="운영중">운영중</option>
+            <option value="개발중">개발중</option>
+            <option value="점검중">점검중</option>
+          </select>
+        </label>
+        <label class="form-field">
+          <span>등록/수정일 *</span>
+          <input name="updatedAt" type="date" required />
+        </label>
+        <label class="form-field form-full">
+          <span>한 줄 요약 *</span>
+          <input name="summary" type="text" required placeholder="카드에 표시될 핵심 기능 요약" />
+        </label>
+        <label class="form-field form-full">
+          <span>상세 설명</span>
+          <textarea name="description" rows="2" placeholder="상세보기 창에 표시될 자세한 설명"></textarea>
+        </label>
+        <label class="form-field form-full">
+          <span>웹 실행 또는 파일 다운로드 URL</span>
+          <input name="url" type="url" placeholder="https://..." />
+        </label>
+        <label class="form-field form-full">
+          <span>비고</span>
+          <input name="notes" type="text" placeholder="예: 압축 해제 후 setup.exe 실행" />
+        </label>
+
+        <div class="form-full json-preview-wrap">
+          <div class="json-preview-header">
+            <span>생성된 JSON 항목</span>
+            <button id="copyJsonBtn" type="button" class="btn btn-sm btn-outline">JSON 복사</button>
+          </div>
+          <pre id="generatedJson" class="json-code"></pre>
+        </div>
+
+        <div class="modal-footer form-full">
+          <button type="button" class="btn btn-outline" data-close-modal="addModal">닫기</button>
+          <button type="submit" class="btn btn-navy">현재 화면에서 미리보기 추가</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <script src="./app.js"></script>
+</body>
+</html>

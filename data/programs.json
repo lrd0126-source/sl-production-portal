@@ -1,0 +1,71 @@
+{
+  "portalTitle": "업무 통합포털",
+  "portalSubtitle": "웹 프로그램은 새 창에서 열립니다. ZIP 파일은 내려받은 뒤 압축을 풀어 사용하세요.",
+  "programs": [
+    {
+      "id": "plan-check",
+      "category": "생산팀",
+      "type": "웹",
+      "status": "개발중",
+      "title": "계획확인",
+      "developer": "조성웅 부장",
+      "summary": "계획검증",
+      "description": "계획검증 프로그램 포털에서 이관된 계획확인 및 계획검증 도구입니다. 상세 안내 및 실행 링크는 data/programs.json에서 업데이트할 수 있습니다.",
+      "updatedAt": "2026-12-03",
+      "url": "https://script.google.com/macros/s/AKfycbzBHwl5klnfelD9ePlFrkH6G5rUphpglmWy5PdbR5Sm0Dc-o3HoOlaq_K-J63-YWoIP/exec",
+      "notes": "기존 계획검증 프로그램 포털(#1) 항목"
+    },
+    {
+      "id": "cart-checklist-generator",
+      "category": "물류",
+      "type": "다운로드",
+      "status": "운영중",
+      "title": "대차점검표 월간생성기",
+      "developer": "이현대",
+      "summary": "전월 점검표로 다음 달 세탁기 대차점검표를 만듭니다.",
+      "description": "전월 점검표 데이터를 기반으로 다음 달 세탁기 대차점검표를 자동으로 생성하는 프로그램입니다. ZIP 파일을 내려받은 뒤 압축을 풀어 사용하세요.",
+      "updatedAt": "2026-12-09",
+      "url": "",
+      "notes": "실제 다운로드 URL을 data/programs.json의 url 필드에 입력하세요."
+    },
+    {
+      "id": "overseas-inbound-automation",
+      "category": "물류",
+      "type": "다운로드",
+      "status": "운영중",
+      "title": "해외입고 자동화",
+      "developer": "이현대",
+      "summary": "s2,s7 계획서에 해외입고 확정품번 자동등록",
+      "description": "s2, s7 계획서에 해외입고 확정품번을 자동으로 등록하는 업무 자동화 프로그램입니다. ZIP 파일을 내려받은 뒤 압축을 풀어 사용하세요.",
+      "updatedAt": "2026-12-09",
+      "url": "",
+      "notes": "실제 다운로드 URL을 data/programs.json의 url 필드에 입력하세요."
+    },
+    {
+      "id": "production-execution-automation",
+      "category": "물류",
+      "type": "다운로드",
+      "status": "운영중",
+      "title": "생산집행 자동화",
+      "developer": "이루다",
+      "summary": "에스엘전자 세탁기 사업부 생산집행 자동화",
+      "description": "에스엘전자 세탁기 사업부 생산집행 업무를 자동화하는 프로그램입니다. ZIP 파일을 내려받은 뒤 압축을 풀어 사용하세요.",
+      "updatedAt": "2026-12-09",
+      "url": "",
+      "notes": "실제 다운로드 URL을 data/programs.json의 url 필드에 입력하세요."
+    },
+    {
+      "id": "internal-production-plan-automation",
+      "category": "물류",
+      "type": "다운로드",
+      "status": "운영중",
+      "title": "사내생산계획서 자동화",
+      "developer": "이루다",
+      "summary": "사내생산계획서 자동화 프로그램",
+      "description": "사내생산계획서 작성 및 관리 업무를 자동화하는 프로그램입니다. ZIP 파일을 내려받은 뒤 압축을 풀어 사용하세요.",
+      "updatedAt": "2026-12-09",
+      "url": "",
+      "notes": "실제 다운로드 URL을 data/programs.json의 url 필드에 입력하세요."
+    }
+  ]
+}
