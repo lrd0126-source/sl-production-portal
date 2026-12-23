@@ -17,8 +17,9 @@ const IDB_NAME = 'sl_psi_history_db_v1';
 const IDB_STORE_SNAPS = 'daily_snapshots';
 const IDB_STORE_META = 'meta_store';
 
-// 특수 예외 품번 접두사 목록 (EAQ~ : LAMP 특수 품번 전체 이탈 경보 제외)
+// 특수 예외 품번 목록 (EAQ~ : LAMP 특수 품번 / 지정 예외 품번 : 상·하방 이탈 및 결품 경보 제외)
 const EXCLUDED_PREFIXES = ['EAQ'];
+const EXCLUDED_PNS = new Set(['EAD61857211', 'EAD61857212', 'EAD61857213']);
 
 let rawDataset = { meta: {}, dates: [], items: [] };
 let monthLabels = { m12: '12월', m01: '1월', m02: '2월' };
@@ -400,7 +401,9 @@ function computeItems() {
     const diff = live31 - activeBase31;
     const pct = activeBase31 > 0 ? diff / activeBase31 : (live31 > 0 ? 9.99 : 0);
 
-    const isSpecialExcluded = EXCLUDED_PREFIXES.some((prefix) => String(it.pn || '').toUpperCase().startsWith(prefix));
+    const pnUpper = String(it.pn || '').toUpperCase();
+    const isLampExcluded = EXCLUDED_PREFIXES.some((prefix) => pnUpper.startsWith(prefix));
+    const isSpecialExcluded = isLampExcluded || EXCLUDED_PNS.has(pnUpper);
     let status = 'NORMAL';
     if (isSpecialExcluded) {
       status = 'EXCLUDED';
@@ -788,7 +791,8 @@ function renderPnList(list) {
     } else if (x.status === 'DROP') {
       badgeHtml = `<span class="badge badge-drop mono">▼ ${Math.round(x.pct * 100)}%</span>`;
     } else if (x.status === 'EXCLUDED') {
-      badgeHtml = `<span class="badge badge-neutral mono">예외(LAMP)</span>`;
+      const exLbl = EXCLUDED_PREFIXES.some((p) => String(x.pn || '').toUpperCase().startsWith(p)) ? '예외(LAMP)' : '예외품번';
+      badgeHtml = `<span class="badge badge-neutral mono">${exLbl}</span>`;
     } else {
       const sp = x.activeBase31 > 0 ? `${x.pct >= 0 ? '+' : ''}${Math.round(x.pct * 100)}%` : '0%';
       badgeHtml = `<span class="badge badge-neutral mono">${sp}</span>`;
@@ -967,9 +971,12 @@ function renderDetailInspector(item) {
     badge.textContent = `▼ 하방 급감 (${Math.round(item.pct * 100)}%)`;
     summary.textContent = `발주비율(${ratioPct}%) 적용 ${baseName} ${fmt(item.activeBase31)}개 대비 데일리 Live ${fmt(item.live31)}개 (${fmtSigned(item.diff)}개 급감).`;
   } else if (item.status === 'EXCLUDED') {
+    const isLamp = EXCLUDED_PREFIXES.some((p) => String(item.pn || '').toUpperCase().startsWith(p));
     badge.className = 'badge badge-neutral';
-    badge.textContent = `특수 예외 품번 (EAQ · LAMP)`;
-    summary.textContent = `EAQ로 시작하는 특수 품번(LAMP)으로 분류되어 상·하방 이탈 및 결품 경보 집계에서 제외됩니다.`;
+    badge.textContent = isLamp ? '특수 예외 품번 (EAQ · LAMP)' : '예외 품번 (이탈 경보 제외)';
+    summary.textContent = isLamp
+      ? 'EAQ로 시작하는 특수 품번(LAMP)으로 분류되어 상·하방 이탈 및 결품 경보 집계에서 제외됩니다.'
+      : '관리자 지정 예외 품번으로 분류되어 상·하방 이탈 및 결품 경보 집계에서 제외됩니다.';
   } else {
     badge.className = 'badge badge-success';
     badge.textContent = `✓ 정상 범위 (${item.pct >= 0 ? '+' : ''}${Math.round(item.pct * 100)}%)`;
@@ -1757,7 +1764,7 @@ function exportCsv() {
     'Live계획(31일)', '기준대비이탈수량', '이탈률(%)', '총재고(Q열)', '과부족(Q-Live)', '재고소진예정일',
   ];
 
-  const stMap = { SURGE: '상방급등', UNPLANNED: '무계획돌발', DROP: '하방급감', EXCLUDED: '예외(LAMP)', NORMAL: '정상' };
+  const stMap = { SURGE: '상방급등', UNPLANNED: '무계획돌발', DROP: '하방급감', EXCLUDED: '예외품번', NORMAL: '정상' };
   const rows = all.map((x) => {
     const dday = x.isStockout && x.stockoutIdx >= 0
       ? (rawDataset.dates[x.stockoutIdx]?.label || '부족')
