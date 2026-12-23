@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>3M 이동물동 · CKD 발주 · 데일리 Live 이탈 관제 현황판 | SL전자 생산팀</title>
-  <link rel="stylesheet" href="./styles.css?v=20261223f" />
+  <link rel="stylesheet" href="./styles.css?v=20261223g" />
 </head>
 <body>
 
@@ -89,11 +89,11 @@
 
         <!-- 정렬 -->
         <select id="sortSelect" class="select-ctrl">
-          <option value="PCT_ABS" selected>정렬: 이탈률(%) 높은 순</option>
-          <option value="SURGE_PCT">정렬: 상방 급등률(%) 순 (▲)</option>
-          <option value="DROP_PCT">정렬: 하방 급감률(%) 순 (▼)</option>
+          <option value="ABS_DIFF" selected>정렬: 이탈수량 큰 순 (개)</option>
+          <option value="SURGE_QTY">정렬: 상방 급등 수량순 (▲)</option>
+          <option value="DROP_QTY">정렬: 하방 급감 수량순 (▼)</option>
+          <option value="PCT_ABS">정렬: 이탈률(%) 높은 순</option>
           <option value="LIVE_DOD_DIFF">정렬: 이전일 대비 Live 급변순</option>
-          <option value="ABS_DIFF">정렬: 이탈수량 큰 순 (개)</option>
           <option value="SHORTAGE">정렬: 총재고(Q) 부족순</option>
           <option value="DDAY">정렬: 결품 소진일 임박순</option>
           <option value="CKD_MANUAL">정렬: CKD 수동고정 우선</option>
@@ -434,6 +434,6 @@
     </div>
   </div>
 
-  <script src="./app.js?v=20261223f"></script>
+  <script src="./app.js?v=20261223g"></script>
 </body>
 </html>
