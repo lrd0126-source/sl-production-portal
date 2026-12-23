@@ -44,6 +44,7 @@ const state = {
   compareSnapDate: '',
   onlyDodChanged: false,
   chart1Mode: '3M',     // '3M' | 'DOD'
+  safeBand: 0.15,       // 차트 ② 안전구간 (기본 ±15%)
 };
 
 const fmt = (n) => Math.round(Number(n) || 0).toLocaleString('ko-KR');
@@ -1452,175 +1453,203 @@ function renderDailyChart(item) {
   });
 }
 
+function buildSmoothWavePath(pts) {
+  if (!pts.length) return '';
+  if (pts.length === 1) return `M ${pts[0].x.toFixed(1)} ${pts[0].y.toFixed(1)}`;
+  let d = `M ${pts[0].x.toFixed(1)} ${pts[0].y.toFixed(1)}`;
+  for (let i = 0; i < pts.length - 1; i++) {
+    const p0 = pts[Math.max(0, i - 1)];
+    const p1 = pts[i];
+    const p2 = pts[i + 1];
+    const p3 = pts[Math.min(pts.length - 1, i + 2)];
+    const cp1x = p1.x + (p2.x - p0.x) / 6;
+    const cp1y = p1.y + (p2.y - p0.y) / 6;
+    const cp2x = p2.x - (p3.x - p1.x) / 6;
+    const cp2y = p2.y - (p3.y - p1.y) / 6;
+    d += ` C ${cp1x.toFixed(1)} ${cp1y.toFixed(1)}, ${cp2x.toFixed(1)} ${cp2y.toFixed(1)}, ${p2.x.toFixed(1)} ${p2.y.toFixed(1)}`;
+  }
+  return d;
+}
+
 function renderPnWaterfall(item) {
   const svg = document.getElementById('pnWaterfallSvg');
   const headline = document.getElementById('wfVolatilityHeadline');
-  const W = 620, H = 250;
-  const padL = 22, padR = 22, padT = 34, padB = 54;
+  const hoverBar = document.getElementById('wfHoverInfo');
+  const W = 640, H = 250;
+  const padL = 56, padR = 26, padT = 28, padB = 42;
   const plotW = W - padL - padR;
   const plotH = H - padT - padB;
 
+  const band = state.safeBand || 0.15;
+  const bandPct = Math.round(band * 100);
+
+  // 시계열 포인트 구성: W40 ~ W51 모든 배포 주차 + (수동 CKD 시 반영) + 현재 Live
   const wh = item.whScaled || [];
-  const steps = [];
+  const rawPts = [];
+  wh.forEach(([wk, val]) => {
+    rawPts.push({ label: wk, fullLabel: `${wk} 3M물동`, val, isLive: false });
+  });
+  if (rawPts.length === 0) {
+    rawPts.push({ label: '3M기준', fullLabel: '3M 이동물동(미등록)', val: item.activeBase31, isLive: false });
+  }
+  if (item.isCkdManual && item.ckdAdd31 > 0) {
+    rawPts.push({ label: '+CKD', fullLabel: '3M + CKD 합산기준', val: item.ckd31, isLive: false, isCkd: true });
+  }
+  rawPts.push({ label: 'Live', fullLabel: `현재 Live (${state.currentSnapDate})`, val: item.live31, isLive: true });
 
-  if (!wh.length) {
-    steps.push({ label: '3M 물동', sub: '미등록(0)', type: 'initial', val: 0, start: 0, end: 0, run: 0, pctStr: '' });
-    if (item.isCkdManual && item.ckd31 !== 0) {
-      steps.push({ label: 'CKD 발주', sub: '📌수동입력', type: 'ckd', val: item.ckd31, start: 0, end: item.ckd31, run: item.ckd31, pctStr: '' });
+  // 안전구간 중심 기준값: 최초 3M 물동(0이면 첫 비영 물동 또는 activeBase31)
+  const firstNonZero = rawPts.find((p) => !p.isLive && p.val > 0);
+  const baseVal = firstNonZero ? firstNonZero.val : (item.activeBase31 > 0 ? item.activeBase31 : 0);
+  const upperSafe = baseVal * (1 + band);
+  const lowerSafe = Math.max(0, baseVal * (1 - band));
+
+  const allVals = rawPts.map((p) => p.val);
+  const maxVal = Math.max(10, upperSafe * 1.15, ...allVals) * 1.1;
+  const minVal = Math.max(0, Math.min(lowerSafe * 0.72, ...allVals) * 0.85);
+  const span = Math.max(10, maxVal - minVal);
+
+  const yOf = (v) => padT + plotH - ((v - minVal) / span) * plotH;
+  const xOf = (i) => (rawPts.length === 1 ? padL + plotW / 2 : padL + (i / (rawPts.length - 1)) * plotW);
+
+  const pts = rawPts.map((p, i) => {
+    const pct = baseVal > 0 ? (p.val - baseVal) / baseVal : (p.val > 0 ? 1 : 0);
+    let zone = 'SAFE';
+    if (baseVal > 0) {
+      if (p.val > upperSafe) zone = 'HIGH';
+      else if (p.val < lowerSafe) zone = 'LOW';
+    } else if (p.val > 0) {
+      zone = 'HIGH';
     }
-    const prev = steps[steps.length - 1].run;
-    steps.push({ label: 'Live 이탈', sub: '돌발편성', type: 'delta', val: item.live31 - prev, start: prev, end: item.live31, run: item.live31, isLive: true, pctStr: '돌발' });
-    steps.push({ label: '현재 Live', sub: '31일 계획', type: 'final', val: item.live31, start: 0, end: item.live31, run: item.live31, pctStr: '' });
-  } else {
-    const initWk = wh[0];
-    steps.push({ label: `${initWk[0]} 최초`, sub: '3M 기준', type: 'initial', val: initWk[1], start: 0, end: initWk[1], run: initWk[1], pctStr: '' });
-    let prev = initWk[1];
+    return {
+      ...p,
+      idx: i,
+      x: xOf(i),
+      y: yOf(p.val),
+      pct,
+      zone,
+    };
+  });
 
-    const mids = wh.slice(1);
-    mids.forEach(([wk, val], idx) => {
-      const delta = val - prev;
-      const isLast3m = idx === mids.length - 1;
-      if (delta !== 0 || isLast3m) {
-        const p = prev > 0 ? Math.round((delta / prev) * 100) : 0;
-        steps.push({
-          label: `${wk} 배포`,
-          sub: delta === 0 ? '유지' : `${p >= 0 ? '+' : ''}${p}%`,
-          type: 'delta',
-          val: delta,
-          start: prev,
-          end: val,
-          run: val,
-        });
-        prev = val;
-      }
-    });
+  const highCnt = pts.filter((p) => p.zone === 'HIGH').length;
+  const lowCnt = pts.filter((p) => p.zone === 'LOW').length;
+  const breachCnt = highCnt + lowCnt;
+  headline.innerHTML = baseVal > 0
+    ? `기준(${pts[0].label} ${fmt(baseVal)}개) 대비 <strong>±${bandPct}% 안전구간</strong> 이탈 <strong style="color: ${breachCnt > 0 ? 'var(--error)' : 'var(--success)'}">${breachCnt}회</strong> (상방 ${highCnt}회 · 하방 ${lowCnt}회)`
+    : `기준 3M 물동이 0개인 상태에서 현재 Live <strong style="color: var(--error)">${fmt(item.live31)}개</strong> 돌발 발생`;
 
-    while (steps.length > 5) {
-      const s1 = steps[1];
-      const s2 = steps[2];
-      const mergedDelta = s1.val + s2.val;
-      const p = s1.start > 0 ? Math.round((mergedDelta / s1.start) * 100) : 0;
-      steps.splice(1, 2, {
-        label: s2.label,
-        sub: `${p >= 0 ? '+' : ''}${p}%`,
-        type: 'delta',
-        val: mergedDelta,
-        start: s1.start,
-        end: s2.end,
-        run: s2.run,
-      });
-    }
+  const yUpper = yOf(upperSafe);
+  const yLower = yOf(lowerSafe);
+  const yCenter = yOf(baseVal);
+  const wavePath = buildSmoothWavePath(pts);
 
-    if (item.isCkdManual && item.ckd31 !== prev) {
-      const ckdDelta = item.ckd31 - prev;
-      steps.push({
-        label: 'CKD 발주',
-        sub: '📌수동고정',
-        type: 'ckd',
-        val: ckdDelta,
-        start: prev,
-        end: item.ckd31,
-        run: item.ckd31,
-      });
-      prev = item.ckd31;
-    }
+  // 곡선 아래 영역 닫기 (상·하방 클리핑 음영용)
+  const firstX = pts[0].x.toFixed(1);
+  const lastX = pts[pts.length - 1].x.toFixed(1);
+  const areaHighPath = `${wavePath} L ${lastX} ${yUpper.toFixed(1)} L ${firstX} ${yUpper.toFixed(1)} Z`;
+  const areaLowPath = `${wavePath} L ${lastX} ${yLower.toFixed(1)} L ${firstX} ${yLower.toFixed(1)} Z`;
 
-    const liveDelta = item.live31 - prev;
-    const livePct = prev > 0 ? Math.round((liveDelta / prev) * 100) : 100;
-    steps.push({
-      label: 'Live 이탈',
-      sub: `${livePct >= 0 ? '+' : ''}${livePct}%`,
-      type: 'delta',
-      val: liveDelta,
-      start: prev,
-      end: item.live31,
-      run: item.live31,
-      isLive: true,
-    });
+  let html = `
+    <defs>
+      <clipPath id="wfClipAboveSafe">
+        <rect x="${padL}" y="${padT - 12}" width="${plotW}" height="${Math.max(0, yUpper - (padT - 12))}" />
+      </clipPath>
+      <clipPath id="wfClipBelowSafe">
+        <rect x="${padL}" y="${yLower}" width="${plotW}" height="${Math.max(0, padT + plotH + 6 - yLower)}" />
+      </clipPath>
+    </defs>
+  `;
 
-    steps.push({
-      label: '현재 Live',
-      sub: '비율적용',
-      type: 'final',
-      val: item.live31,
-      start: 0,
-      end: item.live31,
-      run: item.live31,
-    });
+  // 스케치와 동일한 상단·하단 외곽 실선 레일
+  html += `
+    <line x1="${padL}" y1="${padT}" x2="${W - padR}" y2="${padT}" stroke="var(--text-secondary)" stroke-opacity="0.55" stroke-width="1.3" />
+    <line x1="${padL}" y1="${padT + plotH}" x2="${W - padR}" y2="${padT + plotH}" stroke="var(--text-secondary)" stroke-opacity="0.55" stroke-width="1.3" />
+  `;
+
+  // Y축 눈금 (최대, 상한, 기준, 하한, 최소)
+  html += `
+    <text x="${padL - 7}" y="${padT + 4}" text-anchor="end" font-size="11" fill="var(--text-muted)">${fmt(maxVal)}</text>
+    <text x="${padL - 7}" y="${padT + plotH + 4}" text-anchor="end" font-size="11" fill="var(--text-muted)">${fmt(minVal)}</text>
+  `;
+
+  // 중앙 ±15% 안전구간 하늘색 음영 + 상·하한 파란 점선
+  if (baseVal > 0) {
+    html += `
+      <rect x="${padL}" y="${yUpper}" width="${plotW}" height="${Math.max(2, yLower - yUpper)}"
+            fill="#0ea5e9" fill-opacity="0.09" />
+      <line x1="${padL}" y1="${yUpper}" x2="${W - padR}" y2="${yUpper}"
+            stroke="#0ea5e9" stroke-width="1.7" stroke-dasharray="7 5" />
+      <line x1="${padL}" y1="${yLower}" x2="${W - padR}" y2="${yLower}"
+            stroke="#0ea5e9" stroke-width="1.7" stroke-dasharray="7 5" />
+      <line x1="${padL}" y1="${yCenter}" x2="${W - padR}" y2="${yCenter}"
+            stroke="var(--border-strong)" stroke-width="1" stroke-dasharray="2 3" />
+
+      <text x="${padL - 7}" y="${yUpper + 4}" text-anchor="end" font-size="11" font-weight="700" fill="#0ea5e9">+${bandPct}%</text>
+      <text x="${padL - 7}" y="${yLower + 4}" text-anchor="end" font-size="11" font-weight="700" fill="#0ea5e9">-${bandPct}%</text>
+      <text x="${padL + 7}" y="${Math.max(padT + 14, yUpper - 6)}" font-size="11.5" font-weight="800" fill="#0284c7">
+        ← ±${bandPct}% 안전구간 (${fmt(lowerSafe)} ~ ${fmt(upperSafe)}개)
+      </text>
+    `;
+
+    // 안전구간 상방 돌파 영역(빨강) & 하방 이탈 영역(파랑) 클리핑 강조
+    html += `
+      <path d="${areaHighPath}" fill="var(--error)" fill-opacity="0.16" clip-path="url(#wfClipAboveSafe)" pointer-events="none" />
+      <path d="${areaLowPath}" fill="var(--drop)" fill-opacity="0.16" clip-path="url(#wfClipBelowSafe)" pointer-events="none" />
+    `;
   }
 
-  const initVal = steps[0].val;
-  const netChange = item.live31 - initVal;
-  const netPct = initVal > 0 ? Math.round((netChange / initVal) * 100) : 100;
-  const grossSwing = steps.filter((s) => s.type === 'delta').reduce((acc, s) => acc + Math.abs(s.val), 0);
-  headline.innerHTML =
-    `최초(${steps[0].label}) 대비 <strong>${netPct >= 0 ? '+' : ''}${netPct}% (${fmtSigned(netChange)}개)</strong> · 주간 변동 포함 누적 흔들림 <strong style="color: var(--error)">${fmt(grossSwing)}개</strong>`;
-
-  const maxY = Math.max(10, ...steps.flatMap((s) => [s.start, s.end])) * 1.18;
-  const yOf = (v) => padT + plotH - (Math.max(0, v) / maxY) * plotH;
-  const colW = plotW / steps.length;
-  const barW = Math.min(48, colW * 0.56);
-
-  let html = '';
-  for (let g = 0; g <= 3; g++) {
-    const gy = yOf((maxY / 3) * g);
-    html += `<line x1="${padL}" y1="${gy}" x2="${W - padR}" y2="${gy}" stroke="var(--border)" stroke-width="1" />`;
+  // 기본 연속 파동 곡선 (진한 회색/검정) + 안전구간 이탈 구간 색상 덧그리기
+  html += `<path d="${wavePath}" fill="none" stroke="var(--text)" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" pointer-events="none" />`;
+  if (baseVal > 0) {
+    html += `<path d="${wavePath}" fill="none" stroke="var(--error)" stroke-width="2.6" clip-path="url(#wfClipAboveSafe)" pointer-events="none" />`;
+    html += `<path d="${wavePath}" fill="none" stroke="var(--drop)" stroke-width="2.6" clip-path="url(#wfClipBelowSafe)" pointer-events="none" />`;
   }
 
-  steps.forEach((s, i) => {
-    const cx = padL + i * colW + colW / 2;
-    const bx = cx - barW / 2;
-    const y1 = yOf(Math.max(s.start, s.end));
-    const y2 = yOf(Math.min(s.start, s.end));
-    const bh = Math.max(4, y2 - y1);
-
-    if (i < steps.length - 1) {
-      const nextCx = padL + (i + 1) * colW + colW / 2;
-      const nextBx = nextCx - barW / 2;
-      const cy = yOf(s.run);
-      html += `<line x1="${bx + barW}" y1="${cy}" x2="${nextBx}" y2="${cy}" stroke="var(--border-strong)" stroke-width="1.2" stroke-dasharray="3 3" />`;
-    }
-
-    let fill = 'var(--chart-init)';
-    let txtColor = 'var(--text)';
-    let valText = fmt(s.val);
-
-    if (s.type === 'initial') {
-      fill = 'var(--chart-init)';
-    } else if (s.type === 'final') {
-      fill = 'var(--primary)';
-    } else if (s.type === 'ckd') {
-      fill = 'var(--ckd)';
-      txtColor = 'var(--ckd)';
-      valText = fmtSigned(s.val);
-    } else if (s.val > 0) {
-      fill = s.isLive ? 'var(--error)' : 'var(--warning)';
-      txtColor = fill;
-      valText = '+' + fmt(s.val);
-    } else if (s.val < 0) {
-      fill = 'var(--drop)';
-      txtColor = 'var(--drop)';
-      valText = '−' + fmt(Math.abs(s.val));
-    } else {
-      fill = 'var(--border-strong)';
-      txtColor = 'var(--text-muted)';
-      valText = '0';
-    }
-
-    const labelY = s.val < 0 ? Math.min(padT + plotH - 4, y2 + 14) : Math.max(14, y1 - 6);
+  // 각 시점 포인트 + 라벨 + 호버 히트박스
+  const stepX = rawPts.length > 1 ? plotW / (rawPts.length - 1) : plotW;
+  pts.forEach((p, i) => {
+    const dotColor = p.zone === 'HIGH'
+      ? 'var(--error)'
+      : (p.zone === 'LOW' ? 'var(--drop)' : (p.isLive ? 'var(--primary)' : 'var(--text)'));
+    const r = p.isLive ? 5.5 : (p.zone !== 'SAFE' ? 4.5 : 3.5);
+    const pctLabel = baseVal > 0 ? `${p.pct >= 0 ? '+' : ''}${Math.round(p.pct * 100)}%` : fmt(p.val);
+    const showValTag = p.isLive || p.zone !== 'SAFE' || i === 0;
+    const tagY = p.zone === 'LOW'
+      ? Math.min(padT + plotH - 5, p.y + 16)
+      : Math.max(padT + 12, p.y - 9);
 
     html += `
-      <g>
-        ${s.isLive ? `<rect x="${cx - colW / 2 + 3}" y="${padT - 16}" width="${colW - 6}" height="${plotH + 20}" rx="6" fill="var(--error)" fill-opacity="0.07" stroke="var(--error)" stroke-opacity="0.3" stroke-dasharray="3 3" />` : ''}
-        <rect x="${bx}" y="${y1}" width="${barW}" height="${bh}" rx="4" fill="${fill}" />
-        <text x="${cx}" y="${labelY}" text-anchor="middle" font-size="11" font-weight="700" fill="${txtColor}">${valText}</text>
-        <text x="${cx}" y="${padT + plotH + 17}" text-anchor="middle" font-size="11" font-weight="${s.isLive || s.type === 'ckd' ? '700' : '600'}" fill="${s.isLive ? 'var(--error)' : (s.type === 'ckd' ? 'var(--ckd)' : 'var(--text)')}">${s.label}</text>
-        <text x="${cx}" y="${padT + plotH + 33}" text-anchor="middle" font-size="11" font-weight="${s.isLive ? '700' : '500'}" fill="${s.isLive ? 'var(--error)' : 'var(--text-muted)'}">${s.sub}</text>
+      <g class="wf-pt-col" data-wf-idx="${i}" style="cursor: pointer;">
+        <rect x="${p.x - stepX / 2}" y="${padT - 8}" width="${stepX}" height="${plotH + padB}" fill="transparent" />
+        ${p.isLive ? `<line x1="${p.x}" y1="${padT}" x2="${p.x}" y2="${padT + plotH}" stroke="${dotColor}" stroke-opacity="0.35" stroke-width="1.2" stroke-dasharray="3 3" />` : ''}
+        <circle cx="${p.x}" cy="${p.y}" r="${r}" fill="${dotColor}" stroke="var(--surface)" stroke-width="1.6" />
+        ${showValTag ? `<text x="${p.x}" y="${tagY}" text-anchor="middle" font-size="11" font-weight="800" fill="${dotColor}">${pctLabel}</text>` : ''}
+        <text x="${p.x}" y="${padT + plotH + 17}" text-anchor="middle" font-size="11.5" font-weight="${p.isLive ? '800' : '600'}" fill="${p.isLive ? dotColor : 'var(--text-muted)'}">${p.label}</text>
       </g>
     `;
   });
 
   svg.innerHTML = html;
+
+  if (hoverBar) {
+    const renderWfHover = (idx) => {
+      const p = pts[idx] || pts[pts.length - 1];
+      const zoneTxt = p.zone === 'HIGH'
+        ? `<span style="color: var(--error); font-weight: 800;">▲ 상방 안전구간(+${bandPct}%) 이탈</span>`
+        : (p.zone === 'LOW'
+          ? `<span style="color: var(--drop); font-weight: 800;">▼ 하방 안전구간(-${bandPct}%) 이탈</span>`
+          : `<span style="color: var(--success); font-weight: 700;">✓ ±${bandPct}% 안전구간 내</span>`);
+      const pStr = baseVal > 0 ? `${p.pct >= 0 ? '+' : ''}${Math.round(p.pct * 100)}%` : '-';
+      hoverBar.innerHTML = `
+        <strong>${p.fullLabel}</strong>
+        <span>수량: <strong>${fmt(p.val)}개</strong> (최초대비 ${pStr})</span>
+        ${zoneTxt}
+      `;
+    };
+    renderWfHover(pts.length - 1);
+    svg.querySelectorAll('.wf-pt-col').forEach((g) => {
+      g.addEventListener('mouseenter', () => renderWfHover(Number(g.getAttribute('data-wf-idx'))));
+    });
+  }
 }
 
 /* =========================================================================
@@ -2297,5 +2326,10 @@ document.getElementById('closeUploadBtn').addEventListener('click', () => {
 });
 document.getElementById('applyUploadBtn').addEventListener('click', handleCustomExcelUpload);
 document.getElementById('exportCsvBtn').addEventListener('click', exportCsv);
+
+document.getElementById('safeBandSelect').addEventListener('change', (e) => {
+  state.safeBand = Number(e.target.value) || 0.15;
+  renderAll();
+});
 
 bootstrap();
