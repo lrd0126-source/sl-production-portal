@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>3M 이동물동 · CKD 발주 · 데일리 Live 이탈 관제 현황판 | SL전자 생산팀</title>
-  <link rel="stylesheet" href="./styles.css?v=20261223c" />
+  <link rel="stylesheet" href="./styles.css?v=20261223d" />
 </head>
 <body>
 
@@ -18,17 +18,20 @@
           LIVE 이탈 감시
         </span>
         <div>
-          <h1 class="topbar-title">3M 이동물동 · CKD 발주 · 데일리 Live 이탈 감지 &amp; 총재고(Q열) 현황판</h1>
+          <h1 class="topbar-title">3M 이동물동 · CKD 발주 · 데일리 Live 이탈 감지 &amp; 잔업·특근 청구 근거 현황판</h1>
           <div id="loadedFilesBadge" class="topbar-meta mono">데이터 불러오는 중...</div>
         </div>
       </div>
 
       <div class="topbar-controls">
+        <button id="openClaimReportBtn" type="button" class="btn btn-top" style="background: #dc2626; border-color: #ef4444; color: #fff;">
+          📋 고객사 청구·대응불가 리포트
+        </button>
         <button id="openSnapshotModalBtn" type="button" class="btn btn-top" title="매일 저장된 일일 Live 계획 이력 관리 및 백업">
           📅 일일 이력 (<span id="snapshotCountTop">1</span>일)
         </button>
         <button id="openCkdModalBtn" type="button" class="btn btn-top-accent">
-          CKD 발주 일괄관리 (<span id="manualCkdCountTop">0</span>건)
+          CKD 발주 (<span id="manualCkdCountTop">0</span>건)
         </button>
         <button id="openUploadBtn" type="button" class="btn btn-top">
           + 엑셀 업데이트
@@ -123,6 +126,29 @@
         </span>
         <button id="filterDodChangedBtn" type="button" class="btn" title="비교일 대비 Live 계획이 변경된 품번만 필터링">
           전일대비 변동품번만 보기
+        </button>
+      </div>
+    </section>
+
+    <!-- [핵심] 물동 대비 Live 급변으로 인한 대응불가 & 잔업·특근비 청구 대상 즉시 판정 바 -->
+    <section class="claim-verdict-bar">
+      <div class="control-group">
+        <span style="font-size: 14px; font-weight: 800; color: var(--error);">
+          🚨 물동대로 준비했으나 Live 급변으로 발생:
+        </span>
+        <button id="filterImpossibleBtn" type="button" class="btn" style="border-color: var(--error-border); color: var(--error); font-weight: 800;">
+          대응불가(결품) <span id="verdictImpossibleCnt" class="mono">0</span>건
+        </button>
+        <button id="filterOvertimeBtn" type="button" class="btn" style="border-color: var(--warning-border); color: var(--warning); font-weight: 800;">
+          잔업·특근 청구대상 <span id="verdictOvertimeCnt" class="mono">0</span>건
+        </button>
+        <span id="verdictCostSummary" class="mono" style="font-size: 14px; font-weight: 800; color: var(--text);">
+          초과물량 +0개 · 예상 추가공수 0h · 예상 잔업·특근 청구비 0만원
+        </span>
+      </div>
+      <div class="control-group">
+        <button id="openClaimReportBtn2" type="button" class="btn btn-primary" style="background: var(--error); border-color: var(--error);">
+          고객사 청구 근거표 열기 / 인쇄
         </button>
       </div>
     </section>
@@ -424,6 +450,75 @@
     </div>
   </div>
 
-  <script src="./app.js?v=20261223c"></script>
+  <!-- 모달 4: 고객사 제출용 잔업·특근비 청구 & 대응불가 근거 리포트 -->
+  <div id="claimReportModal" class="modal-backdrop hidden">
+    <div class="modal-box" style="max-width: 980px;">
+      <div class="no-print" style="display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; border-bottom: 1px solid var(--border); padding-bottom: 10px;">
+        <h3 style="margin: 0; font-size: 16.5px; font-weight: 800;">📋 고객사 협의·청구용 [대응불가 및 잔업·특근비 산출 근거 리포트]</h3>
+        <div style="display: flex; gap: 8px;">
+          <button id="copyClaimTextBtn" type="button" class="btn btn-ckd">메일·메신저용 요약 복사</button>
+          <button id="printClaimReportBtn" type="button" class="btn btn-primary">🖨️ 인쇄 / PDF 저장</button>
+          <button id="closeClaimReportBtn" type="button" class="btn">닫기 &times;</button>
+        </div>
+      </div>
+
+      <!-- 사내 잔업·특근 산출 기준(UPH · 시간당 단가) 조정 바 -->
+      <div class="no-print" style="display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; padding: 10px 12px; border-radius: 8px; background: var(--surface-alt); border: 1px solid var(--border); font-size: 13px;">
+        <div style="display: flex; flex-wrap: wrap; align-items: center; gap: 12px;">
+          <label style="display: inline-flex; align-items: center; gap: 6px; font-weight: 700;">
+            <span>시간당 생산량(UPH):</span>
+            <input id="cfgUphInput" type="number" min="1" step="10" class="input-ctrl mono" style="width: 85px; text-align: right;" />
+            <span style="color: var(--text-muted); font-weight: 500;">개/h</span>
+          </label>
+          <label style="display: inline-flex; align-items: center; gap: 6px; font-weight: 700;">
+            <span>잔업·특근 투입단가:</span>
+            <input id="cfgRateInput" type="number" min="0.5" step="0.5" class="input-ctrl mono" style="width: 80px; text-align: right;" />
+            <span style="color: var(--text-muted); font-weight: 500;">만원/h</span>
+          </label>
+          <button id="applyCostCfgBtn" type="button" class="btn btn-primary" style="padding: 5px 11px;">단가 적용</button>
+        </div>
+        <span id="claimCopyMsg" class="mono" style="font-size: 12.5px; color: var(--ckd); font-weight: 700;"></span>
+      </div>
+
+      <!-- 인쇄/PDF 출력 본문 영역 -->
+      <div id="claimReportPrintArea" style="display: flex; flex-direction: column; gap: 12px;">
+        <div style="border-bottom: 2px solid var(--text); padding-bottom: 8px;">
+          <div style="font-size: 18px; font-weight: 800;">3M 이동물동 대비 Live 계획 급변 — 대응불가 및 잔업·특근비 발생 근거서</div>
+          <div id="claimReportMeta" class="mono" style="font-size: 12.5px; color: var(--text-muted); margin-top: 3px;"></div>
+        </div>
+
+        <div id="claimReportKpiSummary" class="deviation-timeline-strip">
+          <!-- app.js에서 3개 요약 카드 렌더링 -->
+        </div>
+
+        <div style="font-size: 13px; color: var(--text-secondary); padding: 9px 12px; border-radius: 8px; background: var(--surface-alt); border: 1px solid var(--border);">
+          <strong>[요청 사항]</strong> 당사는 고객사 배포 3개월 이동물동(+CKD 발주)에 맞춰 해외법인 선적 및 국내 생산 자재를 사전 준비하였으나, 아래 품번들은 Live 계획이 기준 물동을 크게 초과(또는 직전 급변)하여 <strong>① 보유 총재고 소진에 따른 대응 불가(납기 협의/긴급운송 필요)</strong> 또는 <strong>② 야간 잔업·주말 특근 투입 비용 청구</strong>가 불가피합니다.
+        </div>
+
+        <div style="overflow-x: auto; max-height: 360px; overflow-y: auto; border: 1px solid var(--border); border-radius: 8px;">
+          <table class="report-table mono">
+            <thead>
+              <tr>
+                <th>판정</th>
+                <th>P/NO (LINE)</th>
+                <th class="num">비율</th>
+                <th class="num">3M+CKD 준비</th>
+                <th class="num">변경 Live</th>
+                <th class="num">초과량(%)</th>
+                <th>이탈 시작일</th>
+                <th class="num">총재고(Q)</th>
+                <th class="num">예상 추가공수</th>
+                <th class="num">예상 청구비</th>
+              </tr>
+            </thead>
+            <tbody id="claimReportTableBody">
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <script src="./app.js?v=20261223d"></script>
 </body>
 </html>
