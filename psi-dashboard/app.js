@@ -10,8 +10,12 @@
 
 const DATA_URL = './data/psi-data.json';
 const CKD_JSON_URL = './data/ckd-orders.json';
+const SNAPSHOT_JSON_URL = './data/daily-snapshots.json';
 const LS_CKD_KEY = 'sl_psi_ckd_overrides_v2';
 const LS_THEME_KEY = 'sl_psi_theme_v1';
+const IDB_NAME = 'sl_psi_history_db_v1';
+const IDB_STORE_SNAPS = 'daily_snapshots';
+const IDB_STORE_META = 'meta_store';
 
 // 하방 급감 이탈에서 제외할 품번 목록 (필요 시 여기에 품번 추가/삭제)
 const DROP_EXCLUDED_PNS = new Set([
@@ -21,9 +25,10 @@ const DROP_EXCLUDED_PNS = new Set([
 
 let rawDataset = { meta: {}, dates: [], items: [] };
 let monthLabels = { m12: '12월', m01: '1월', m02: '2월' };
-
-// 품번별 월간 CKD 추가(+가산) 발주수량 저장소: { [pn]: { m12?: number, m01?: number, m02?: number, updatedAt?: string } }
 let ckdOverrides = {};
+
+// 일자별 저장된 Live PLAN_LIST 스냅샷 맵: { 'YYYY-MM-DD': { date, fileName, savedAt, dates, pns } }
+let dailySnapshots = {};
 
 const state = {
   threshold: 0.30,
@@ -35,6 +40,10 @@ const state = {
   search: '',
   sortBy: 'PCT_ABS',
   selectedPn: 'EAD63647033',
+  currentSnapDate: '',
+  compareSnapDate: '',
+  onlyDodChanged: false,
+  chart1Mode: '3M',     // '3M' | 'DOD'
 };
 
 const fmt = (n) => Math.round(Number(n) || 0).toLocaleString('ko-KR');
@@ -44,6 +53,147 @@ const fmtSigned = (n) => {
   if (r < 0) return '−' + Math.abs(r).toLocaleString('ko-KR');
   return '0';
 };
+
+/* =========================================================================
+ * 0. IndexedDB 영구 저장소 (매일 Live 스냅샷 + 1~2주 간격 3M 물동 보존)
+ * ========================================================================= */
+function openPsiDb() {
+  return new Promise((resolve, reject) => {
+    if (!window.indexedDB) { resolve(null); return; }
+    const req = indexedDB.open(IDB_NAME, 1);
+    req.onupgradeneeded = (e) => {
+      const db = e.target.result;
+      if (!db.objectStoreNames.contains(IDB_STORE_SNAPS)) {
+        db.createObjectStore(IDB_STORE_SNAPS, { keyPath: 'date' });
+      }
+      if (!db.objectStoreNames.contains(IDB_STORE_META)) {
+        db.createObjectStore(IDB_STORE_META, { keyPath: 'key' });
+      }
+    };
+    req.onsuccess = () => resolve(req.result);
+    req.onerror = () => reject(req.error);
+  });
+}
+
+async function idbGetAll(storeName) {
+  try {
+    const db = await openPsiDb();
+    if (!db) return [];
+    return await new Promise((resolve, reject) => {
+      const tx = db.transaction(storeName, 'readonly');
+      const req = tx.objectStore(storeName).getAll();
+      req.onsuccess = () => resolve(req.result || []);
+      req.onerror = () => reject(req.error);
+    });
+  } catch {
+    return [];
+  }
+}
+
+async function idbPut(storeName, value) {
+  try {
+    const db = await openPsiDb();
+    if (!db) return;
+    await new Promise((resolve, reject) => {
+      const tx = db.transaction(storeName, 'readwrite');
+      tx.objectStore(storeName).put(value);
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error);
+    });
+  } catch (e) {
+    console.warn('IndexedDB 저장 실패:', e);
+  }
+}
+
+async function idbDelete(storeName, key) {
+  try {
+    const db = await openPsiDb();
+    if (!db) return;
+    await new Promise((resolve, reject) => {
+      const tx = db.transaction(storeName, 'readwrite');
+      tx.objectStore(storeName).delete(key);
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error);
+    });
+  } catch (e) {
+    console.warn('IndexedDB 삭제 실패:', e);
+  }
+}
+
+function getSortedSnapDates() {
+  return Object.keys(dailySnapshots).sort(); // 오름차순 YYYY-MM-DD
+}
+
+function buildSnapshotFromRawDataset(ds) {
+  const planDate = (ds.meta && ds.meta.planDate) || '2026-12-23';
+  const pns = {};
+  (ds.items || []).forEach((it) => {
+    pns[it.pn] = {
+      r: Math.round(it.r || 0),
+      q: Math.round(it.q || 0),
+      d: Array.isArray(it.d) ? it.d.map((v) => Math.round(v || 0)) : new Array(31).fill(0),
+      lines: Array.isArray(it.lines) ? [...it.lines] : [],
+      pod: Math.round(it.pod || 0),
+      poo: Math.round(it.poo || 0),
+      shd: Math.round(it.shd || 0),
+      sho: Math.round(it.sho || 0),
+    };
+  });
+  return {
+    date: planDate,
+    fileName: (ds.meta && ds.meta.f2Name) || `PLAN_LIST(${planDate})`,
+    savedAt: planDate + 'T09:00:00',
+    dates: ds.dates || [],
+    pns,
+  };
+}
+
+function applySnapshotToDataset(snapDate) {
+  const snap = dailySnapshots[snapDate];
+  if (!snap) return;
+
+  if (Array.isArray(snap.dates) && snap.dates.length > 0) {
+    rawDataset.dates = snap.dates;
+  }
+  rawDataset.meta = rawDataset.meta || {};
+  rawDataset.meta.planDate = snap.date;
+  rawDataset.meta.f2Name = snap.fileName || `PLAN_LIST(${snap.date})`;
+  if (rawDataset.dates && rawDataset.dates.length >= 2) {
+    rawDataset.meta.horizon = `${rawDataset.dates[0].label} ~ ${rawDataset.dates[rawDataset.dates.length - 1].label} (${rawDataset.dates.length}일)`;
+  }
+
+  const byPn = {};
+  (rawDataset.items || []).forEach((it) => {
+    byPn[it.pn] = {
+      ...it,
+      q: 0,
+      r: 0,
+      lines: [],
+      d: new Array(rawDataset.dates.length || 31).fill(0),
+    };
+  });
+
+  Object.entries(snap.pns || {}).forEach(([pn, rec]) => {
+    if (!byPn[pn] && (!rec.r || rec.r === 0)) return;
+    const cur = byPn[pn] || {
+      pn, in3m: 0, cat: '3M외(돌발)', model: '-', part: '-', proj: '-', ratio: 1,
+      m12: 0, m01: 0, m02: 0, m12a: 0, m01a: 0, m02a: 0,
+      lines: [], q: 0, r: 0, pod: 0, poo: 0, shd: 0, sho: 0,
+      d: new Array(rawDataset.dates.length || 31).fill(0), wh: [],
+    };
+    cur.q = Math.round(rec.q || 0);
+    cur.r = Math.round(rec.r || 0);
+    cur.d = Array.isArray(rec.d) ? rec.d.slice() : new Array(rawDataset.dates.length || 31).fill(0);
+    cur.lines = Array.isArray(rec.lines) ? rec.lines.slice() : [];
+    if (rec.pod !== undefined) cur.pod = rec.pod;
+    if (rec.poo !== undefined) cur.poo = rec.poo;
+    if (rec.shd !== undefined) cur.shd = rec.shd;
+    if (rec.sho !== undefined) cur.sho = rec.sho;
+    byPn[pn] = cur;
+  });
+
+  rawDataset.items = Object.values(byPn);
+}
 
 /* =========================================================================
  * 1. 초기화 및 CKD 오버라이드 로드/저장
@@ -84,7 +234,6 @@ function setManualCkd(pn, monthKey, rawValue) {
   if (!Number.isFinite(numVal)) return;
 
   if (numVal === 0) {
-    // 0 또는 빈 값 입력 시 추가 CKD 해제 -> 3M 물동수량 유지
     if (ckdOverrides[pn]) {
       delete ckdOverrides[pn][monthKey];
       if (!hasAnyManualMonth(ckdOverrides[pn])) {
@@ -114,20 +263,61 @@ function resetPnCkd(pn, monthKey = null) {
 
 function hasAnyManualMonth(entry) {
   if (!entry) return false;
-  return ['m12', 'm01', 'm02'].some((k) => typeof entry[k] === 'number' && Number.isFinite(entry[k]));
+  return ['m12', 'm01', 'm02'].some((k) => typeof entry[k] === 'number' && Number.isFinite(entry[k]) && entry[k] > 0);
 }
 
 async function bootstrap() {
   initTheme();
   try {
-    const [psiRes, ckdRes] = await Promise.all([
+    const [psiRes, ckdRes, snapRes] = await Promise.all([
       fetch(`${DATA_URL}?t=${Date.now()}`, { cache: 'no-store' }),
       fetch(`${CKD_JSON_URL}?t=${Date.now()}`, { cache: 'no-store' }).catch(() => null),
+      fetch(`${SNAPSHOT_JSON_URL}?t=${Date.now()}`, { cache: 'no-store' }).catch(() => null),
     ]);
 
     if (!psiRes.ok) throw new Error(`데이터 로드 실패 (HTTP ${psiRes.status})`);
     rawDataset = await psiRes.json();
 
+    // 1) 기본 psi-data.json을 초기 스냅샷(2026-12-23)으로 시드
+    const baseSnap = buildSnapshotFromRawDataset(rawDataset);
+    dailySnapshots = { [baseSnap.date]: baseSnap };
+
+    // 2) GitHub 공유 daily-snapshots.json 병합
+    if (snapRes && snapRes.ok) {
+      const snapPayload = await snapRes.json();
+      (snapPayload.snapshots || []).forEach((s) => {
+        if (s && s.date && s.pns) dailySnapshots[s.date] = s;
+      });
+    }
+
+    // 3) 브라우저 IndexedDB에 매일 누적 저장된 스냅샷 & 최신 3M 물동 불러오기
+    const [savedSnaps, savedMeta] = await Promise.all([
+      idbGetAll(IDB_STORE_SNAPS),
+      idbGetAll(IDB_STORE_META),
+    ]);
+    savedSnaps.forEach((s) => {
+      if (s && s.date && s.pns) dailySnapshots[s.date] = s;
+    });
+
+    const latest3m = savedMeta.find((m) => m.key === 'latest_3m');
+    if (latest3m && latest3m.itemsByPn) {
+      if (latest3m.monthLabels) monthLabels = { ...monthLabels, ...latest3m.monthLabels };
+      if (latest3m.f1Name) rawDataset.meta.f1Name = latest3m.f1Name;
+      const byPn = {};
+      (rawDataset.items || []).forEach((it) => { byPn[it.pn] = it; });
+      Object.entries(latest3m.itemsByPn).forEach(([pn, w]) => {
+        byPn[pn] = { ...(byPn[pn] || { pn, lines: [], q: 0, r: 0, pod: 0, poo: 0, shd: 0, sho: 0, d: new Array(31).fill(0), wh: [] }), ...w };
+      });
+      rawDataset.items = Object.values(byPn);
+    }
+
+    // 4) 현재/비교 스냅샷 날짜 기본 선택 (최신일 vs 직전일)
+    const datesAsc = getSortedSnapDates();
+    state.currentSnapDate = datesAsc[datesAsc.length - 1] || baseSnap.date;
+    state.compareSnapDate = datesAsc.length >= 2 ? datesAsc[datesAsc.length - 2] : '';
+    applySnapshotToDataset(state.currentSnapDate);
+
+    // 5) CKD 오버라이드 병합
     let repoOverrides = {};
     if (ckdRes && ckdRes.ok) {
       const ckdPayload = await ckdRes.json();
@@ -142,7 +332,6 @@ async function bootstrap() {
       localOverrides = {};
     }
 
-    // GitHub ckd-orders.json 기본값 위에 브라우저 수동입력값 병합
     ckdOverrides = { ...repoOverrides };
     Object.entries(localOverrides).forEach(([pn, obj]) => {
       if (hasAnyManualMonth(obj)) {
@@ -151,6 +340,7 @@ async function bootstrap() {
     });
 
     populateLineOptions();
+    syncSnapshotSelectors();
     renderAll();
   } catch (err) {
     document.getElementById('loadedFilesBadge').textContent = `데이터 로드 오류: ${err.message}`;
@@ -314,6 +504,26 @@ function computeItems() {
       }
     }
 
+    // 비교 기준일 스냅샷 대비 일일 Live 변동 (Day-over-Day)
+    const compSnap = state.compareSnapDate ? dailySnapshots[state.compareSnapDate] : null;
+    const prevRec = compSnap && compSnap.pns ? compSnap.pns[it.pn] : null;
+    const hasCompare = Boolean(compSnap);
+    const prevLive31 = prevRec ? Math.round((prevRec.r || 0) * factor) : 0;
+    const prevStockQ = prevRec ? Math.round(prevRec.q || 0) : 0;
+    const dodDiff = hasCompare ? (live31 - prevLive31) : 0;
+    const dodPct = hasCompare ? (prevLive31 > 0 ? dodDiff / prevLive31 : (live31 > 0 ? 1 : 0)) : 0;
+    const hasDodChange = hasCompare && dodDiff !== 0;
+
+    // 비교 기준일의 일자(MM/DD)별 계획 수량 맵 (겹치는 날짜 일별 비교용)
+    const prevDailyByLabel = {};
+    if (compSnap && prevRec && Array.isArray(compSnap.dates) && Array.isArray(prevRec.d)) {
+      compSnap.dates.forEach((dtObj, i) => {
+        if (dtObj && dtObj.label) {
+          prevDailyByLabel[dtObj.label] = Math.round((prevRec.d[i] || 0) * factor);
+        }
+      });
+    }
+
     return {
       ...it,
       ratio,
@@ -343,12 +553,19 @@ function computeItems() {
       breachTotalIdx,
       whScaled,
       firstWeekDev,
+      hasCompare,
+      prevLive31,
+      prevStockQ,
+      dodDiff,
+      dodPct,
+      hasDodChange,
+      prevDailyByLabel,
     };
   });
 }
 
 /* =========================================================================
- * 3. 전체 화면 렌더링
+ * 3. 전체 화면 렌더링 & 일일 스냅샷 셀렉터 동기화
  * ========================================================================= */
 function populateLineOptions() {
   const sel = document.getElementById('lineSelect');
@@ -359,13 +576,67 @@ function populateLineOptions() {
     sorted.map((l) => `<option value="${l}">${l} 라인</option>`).join('');
 }
 
+function syncSnapshotSelectors() {
+  const datesDesc = getSortedSnapDates().reverse();
+  const topCnt = document.getElementById('snapshotCountTop');
+  if (topCnt) topCnt.textContent = String(datesDesc.length);
+
+  const curSel = document.getElementById('currentSnapSelect');
+  const cmpSel = document.getElementById('compareSnapSelect');
+  if (!curSel || !cmpSel) return;
+
+  curSel.innerHTML = datesDesc.map((d, idx) => {
+    const label = idx === 0 ? `${d} (최신)` : d;
+    return `<option value="${d}" ${d === state.currentSnapDate ? 'selected' : ''}>${label}</option>`;
+  }).join('');
+
+  const compareChoices = datesDesc.filter((d) => d !== state.currentSnapDate);
+  if (compareChoices.length === 0) {
+    state.compareSnapDate = '';
+    cmpSel.innerHTML = `<option value="">비교할 이전일 없음 (내일 엑셀 업로드 시 자동 비교)</option>`;
+  } else {
+    if (!state.compareSnapDate || state.compareSnapDate === state.currentSnapDate || !dailySnapshots[state.compareSnapDate]) {
+      state.compareSnapDate = compareChoices[0];
+    }
+    cmpSel.innerHTML = `<option value="">비교 안 함</option>` + compareChoices.map((d, idx) => {
+      const tag = idx === 0 ? `${d} (직전 저장일)` : d;
+      return `<option value="${d}" ${d === state.compareSnapDate ? 'selected' : ''}>${tag}</option>`;
+    }).join('');
+  }
+}
+
 function renderAll() {
   const all = computeItems();
   const thPct = Math.round(state.threshold * 100);
 
   if (rawDataset.meta?.f1Name) {
     document.getElementById('loadedFilesBadge').textContent =
-      `실데이터: ${rawDataset.meta.f1Name} × ${rawDataset.meta.f2Name} (${rawDataset.meta.horizon || '31일'})`;
+      `3M: ${rawDataset.meta.f1Name} · Live(${state.currentSnapDate}): ${rawDataset.meta.f2Name || ''}`;
+  }
+
+  // 일일 Live 비교분석 요약 바 갱신
+  const dodBadge = document.getElementById('dodSummaryBadge');
+  const dodFilterBtn = document.getElementById('filterDodChangedBtn');
+  if (state.compareSnapDate && dailySnapshots[state.compareSnapDate]) {
+    const upList = all.filter((x) => x.dodDiff > 0);
+    const dnList = all.filter((x) => x.dodDiff < 0);
+    const grossDod = all.reduce((s, x) => s + Math.abs(x.dodDiff), 0);
+    const netDod = all.reduce((s, x) => s + x.dodDiff, 0);
+    dodBadge.textContent =
+      `${state.compareSnapDate} 대비: 상향 ${upList.length}건 · 하향 ${dnList.length}건 · 순변동 ${fmtSigned(netDod)}개 (총 흔들림 ${fmt(grossDod)}개)`;
+    dodBadge.className = grossDod > 0 ? 'badge badge-warning mono' : 'badge badge-success mono';
+    dodFilterBtn.disabled = false;
+    dodFilterBtn.classList.toggle('btn-primary', state.onlyDodChanged);
+    dodFilterBtn.textContent = state.onlyDodChanged
+      ? `전일대비 변동품번 필터 ON (${upList.length + dnList.length}건)`
+      : `전일대비 변동품번만 보기 (${upList.length + dnList.length}건)`;
+  } else {
+    state.onlyDodChanged = false;
+    dodBadge.textContent = '현재 1일치 저장됨 · 내일 Live 엑셀을 올리면 전일 대비 변동이 자동 비교됩니다.';
+    dodBadge.className = 'badge badge-neutral mono';
+    dodFilterBtn.disabled = true;
+    dodFilterBtn.classList.remove('btn-primary');
+    dodFilterBtn.textContent = '전일대비 변동품번만 보기';
   }
 
   const surges = all.filter((x) => x.status === 'SURGE');
@@ -382,7 +653,7 @@ function renderAll() {
   const sumDropDiff = drops.reduce((s, x) => s + x.diff, 0);
   const sumShortage = stockouts.reduce((s, x) => s + x.balance, 0);
 
-  const baseLabel = state.compareBase === 'CKD' ? 'CKD기준' : '3M기준';
+  const baseLabel = state.compareBase === 'CKD' ? '3M+CKD' : '3M기준';
   document.getElementById('kpiAllCount').textContent = `${fmt(all.length)}개`;
   document.getElementById('kpiAllSub').textContent = `${baseLabel} ${fmt(sumBase)} → Live ${fmt(sumLive)}`;
 
@@ -415,6 +686,7 @@ function renderAll() {
 
   // 필터링
   const filtered = all.filter((x) => {
+    if (state.onlyDodChanged && !x.hasDodChange) return false;
     if (state.statusFilter === 'SURGE' && x.status !== 'SURGE') return false;
     if (state.statusFilter === 'UNPLANNED' && x.status !== 'UNPLANNED') return false;
     if (state.statusFilter === 'DROP' && x.status !== 'DROP') return false;
@@ -434,6 +706,10 @@ function renderAll() {
   filtered.sort((a, b) => {
     const pctAbsOf = (x) => (x.status === 'DROP_EXCLUDED' ? 0 : Math.abs(x.pct));
     switch (state.sortBy) {
+      case 'LIVE_DOD_DIFF': {
+        const d = Math.abs(b.dodDiff) - Math.abs(a.dodDiff);
+        return d !== 0 ? d : pctAbsOf(b) - pctAbsOf(a);
+      }
       case 'SURGE_PCT': {
         const d = b.pct - a.pct;
         return Math.abs(d) > 1e-6 ? d : b.diff - a.diff;
@@ -585,7 +861,12 @@ function renderPnList(list) {
 
         <div class="text-right mono">
           <div style="font-weight: 800; font-size: 15.5px;">${fmt(x.live31)}</div>
-          <div style="font-size: 12px; color: var(--text-muted);">비율적용</div>
+          ${x.hasCompare
+            ? (x.dodDiff !== 0
+              ? `<div style="font-size: 12px; font-weight: 800; color: ${x.dodDiff > 0 ? 'var(--error)' : 'var(--drop)'};">${x.dodDiff > 0 ? '▲' : '▼'} ${fmtSigned(x.dodDiff)}</div>`
+              : `<div style="font-size: 12px; color: var(--text-muted);">전일동일</div>`)
+            : `<div style="font-size: 12px; color: var(--text-muted);">비율적용</div>`
+          }
         </div>
 
         <div style="display: flex; flex-direction: column; align-items: center; gap: 4px; padding: 0 4px;">
@@ -834,28 +1115,210 @@ function renderDetailInspector(item) {
 
   document.getElementById('resetCurrentPnCkdBtn').onclick = () => resetPnCkd(item.pn);
 
+  renderPnDailyHistory(item);
   renderDailyChart(item);
   renderPnWaterfall(item);
 }
 
+function renderPnDailyHistory(item) {
+  const strip = document.getElementById('pnDailyHistoryStrip');
+  const badge = document.getElementById('pnDodDetailBadge');
+  if (!strip) return;
+
+  const datesAsc = getSortedSnapDates();
+  if (badge) {
+    if (item.hasCompare) {
+      const pTxt = item.prevLive31 > 0 ? `${item.dodPct >= 0 ? '+' : ''}${Math.round(item.dodPct * 100)}%` : '신규';
+      badge.textContent =
+        `${state.compareSnapDate} (${fmt(item.prevLive31)}개) → ${state.currentSnapDate} (${fmt(item.live31)}개) · 변동 ${fmtSigned(item.dodDiff)}개 (${pTxt})`;
+      badge.style.color = item.dodDiff > 0 ? 'var(--error)' : (item.dodDiff < 0 ? 'var(--drop)' : 'var(--text-muted)');
+      badge.style.fontWeight = item.dodDiff !== 0 ? '800' : '500';
+    } else {
+      badge.textContent = '내일 새 PLAN_LIST 엑셀을 올리면 일자별 변화 카드가 여기 누적됩니다.';
+      badge.style.color = 'var(--text-muted)';
+      badge.style.fontWeight = '500';
+    }
+  }
+
+  let prevVal = null;
+  strip.innerHTML = datesAsc.map((dt) => {
+    const snap = dailySnapshots[dt];
+    const rec = snap && snap.pns ? snap.pns[item.pn] : null;
+    const val = rec ? Math.round((rec.r || 0) * item.factor) : 0;
+    const qVal = rec ? Math.round(rec.q || 0) : 0;
+    const delta = prevVal !== null ? val - prevVal : 0;
+    const hasPrev = prevVal !== null;
+    prevVal = val;
+
+    const isCur = dt === state.currentSnapDate;
+    const isCmp = dt === state.compareSnapDate;
+    const cls = isCur ? 'is-current' : (isCmp ? 'is-compare' : '');
+    const roleTag = isCur ? '현재기준' : (isCmp ? '비교일' : '클릭비교');
+    const deltaHtml = hasPrev
+      ? (delta !== 0
+        ? `<span style="color: ${delta > 0 ? 'var(--error)' : 'var(--drop)'}; font-weight: 800;">${delta > 0 ? '▲' : '▼'} ${fmtSigned(delta)}</span>`
+        : `<span style="color: var(--text-muted);">변동 0</span>`)
+      : `<span style="color: var(--text-muted);">최초저장</span>`;
+
+    return `
+      <div class="hist-day-chip ${cls}" data-hist-date="${dt}" title="클릭하면 ${dt}을 비교 기준일로 선택합니다.">
+        <div style="display: flex; align-items: center; justify-content: space-between; font-size: 11.5px;">
+          <strong class="mono">${dt.slice(5)}</strong>
+          <span style="font-size: 10.5px; color: ${isCur ? 'var(--primary)' : (isCmp ? 'var(--warning)' : 'var(--text-muted)')}; font-weight: 700;">${roleTag}</span>
+        </div>
+        <div class="mono" style="font-size: 15px; font-weight: 800;">${fmt(val)}개</div>
+        <div class="mono" style="font-size: 11.5px; display: flex; justify-content: space-between; gap: 6px;">
+          ${deltaHtml}
+          <span style="color: var(--text-muted);">Q ${fmt(qVal)}</span>
+        </div>
+      </div>
+    `;
+  }).join('');
+
+  strip.querySelectorAll('[data-hist-date]').forEach((el) => {
+    el.addEventListener('click', () => {
+      const clickedDate = el.getAttribute('data-hist-date');
+      if (clickedDate !== state.currentSnapDate) {
+        state.compareSnapDate = clickedDate;
+        state.chart1Mode = 'DOD';
+        syncSnapshotSelectors();
+        renderAll();
+      }
+    });
+  });
+}
+
 /* =========================================================================
- * 5. 차트 1(3M 물동 대비 일자별 계획 이탈 시점 추적) & 차트 2(주간 3M 변동 워터폴)
+ * 5. 차트 1(3M 물동 대비 일자별 이탈 시점 OR 이전일 Live 일별 비교) & 차트 2(주간 워터폴)
  * ========================================================================= */
 function renderDailyChart(item) {
   const svg = document.getElementById('dailyChartSvg');
+  const hoverBar = document.getElementById('dailyHoverInfo');
+  const titleEl = document.getElementById('chart1Title');
+  const subEl = document.getElementById('chart1Subtitle');
+  const btn3m = document.getElementById('chart1Mode3mBtn');
+  const btnDod = document.getElementById('chart1ModeDodBtn');
+
+  if (btn3m && btnDod) {
+    btn3m.classList.toggle('active', state.chart1Mode === '3M');
+    btnDod.classList.toggle('active', state.chart1Mode === 'DOD');
+  }
+
   const dates = rawDataset.dates || [];
   const n = dates.length || 31;
   const W = 700, H = 250;
   const padL = 52, padR = 24, padT = 30, padB = 42;
   const plotW = W - padL - padR;
   const plotH = H - padT - padB;
+  const colW = plotW / n;
+
+  // [모드 B] 이전일 Live vs 현재일 Live 일자별 비교분석 차트
+  if (state.chart1Mode === 'DOD') {
+    if (titleEl) titleEl.textContent = `① 일자별 Live 계획 비교 (${state.compareSnapDate || '비교일 없음'} vs ${state.currentSnapDate})`;
+    if (subEl) {
+      subEl.innerHTML = item.hasCompare
+        ? `회색(이전일 ${state.compareSnapDate}) 대비 <strong style="color: var(--error)">빨강(증량)</strong> · <strong style="color: var(--drop)">파랑(감량)</strong>으로 어느 날짜 계획이 바뀌었는지 바로 보여줍니다.`
+        : `비교할 이전 날짜 스냅샷이 아직 없습니다. 내일 새 PLAN_LIST 엑셀을 업로드하면 자동 비교됩니다.`;
+    }
+
+    if (!item.hasCompare) {
+      svg.innerHTML = `<text x="${W / 2}" y="${H / 2}" text-anchor="middle" font-size="14" font-weight="700" fill="var(--text-muted)">저장된 이전 날짜가 없습니다. [+ 엑셀 업데이트]로 다음 날 Live 파일을 올려주세요.</text>`;
+      hoverBar.innerHTML = `<span>현재 저장된 기준일: <strong>${state.currentSnapDate}</strong> (1일치)</span>`;
+      return;
+    }
+
+    const prevArr = dates.map((dt) => item.prevDailyByLabel[dt.label] ?? 0);
+    const maxV = Math.max(10, ...item.dailyScaled, ...prevArr) * 1.18;
+    const yV = (v) => padT + plotH - (Math.max(0, v) / maxV) * plotH;
+    const pairW = Math.max(4, colW * 0.36);
+
+    let html = '';
+    for (let g = 0; g <= 4; g++) {
+      const val = (maxV / 4) * g;
+      const gy = yV(val);
+      html += `
+        <line x1="${padL}" y1="${gy}" x2="${W - padR}" y2="${gy}" stroke="var(--border)" stroke-width="1" />
+        <text x="${padL - 6}" y="${gy + 4}" text-anchor="end" font-size="11.5" fill="var(--text-muted)">${fmt(val)}</text>
+      `;
+    }
+
+    let maxDeltaIdx = -1;
+    let maxDeltaAbs = 0;
+    item.dailyScaled.forEach((curV, i) => {
+      const prevV = prevArr[i];
+      const delta = curV - prevV;
+      if (Math.abs(delta) > maxDeltaAbs) {
+        maxDeltaAbs = Math.abs(delta);
+        maxDeltaIdx = i;
+      }
+
+      const cx = padL + i * colW + colW / 2;
+      const dt = dates[i] || { label: `D${i + 1}`, dow: '' };
+      const curColor = delta > 0 ? 'var(--error)' : (delta < 0 ? 'var(--drop)' : 'var(--primary)');
+
+      const prevY = yV(prevV);
+      const prevH = prevV > 0 ? Math.max(3, padT + plotH - prevY) : 0;
+      const curY = yV(curV);
+      const curH = curV > 0 ? Math.max(3, padT + plotH - curY) : 0;
+
+      html += `
+        <g class="daily-col" data-day-idx="${i}" style="cursor: pointer;">
+          <rect x="${padL + i * colW}" y="${padT}" width="${colW}" height="${plotH + padB}" fill="transparent" />
+          ${dt.isWeekend ? `<rect x="${padL + i * colW}" y="${padT}" width="${colW}" height="${plotH}" fill="var(--surface-tint)" />` : ''}
+          ${prevH > 0 ? `<rect x="${cx - pairW - 0.5}" y="${prevY}" width="${pairW}" height="${prevH}" rx="2" fill="var(--text-muted)" fill-opacity="0.4" />` : ''}
+          ${curH > 0 ? `<rect x="${cx + 0.5}" y="${curY}" width="${pairW}" height="${curH}" rx="2" fill="${curColor}" />` : ''}
+          ${(i % 3 === 0 || i === n - 1) ? `
+            <text x="${cx}" y="${padT + plotH + 16}" text-anchor="middle" font-size="11.5" fill="var(--text-muted)">${dt.label}</text>
+            <text x="${cx}" y="${padT + plotH + 30}" text-anchor="middle" font-size="11" fill="var(--text-muted)">${dt.dow}</text>
+          ` : ''}
+        </g>
+      `;
+    });
+
+    if (maxDeltaIdx >= 0 && maxDeltaAbs > 0) {
+      const mx = padL + maxDeltaIdx * colW + colW / 2;
+      const dVal = item.dailyScaled[maxDeltaIdx] - prevArr[maxDeltaIdx];
+      const ml = dates[maxDeltaIdx]?.label || '';
+      const clr = dVal > 0 ? 'var(--error)' : 'var(--drop)';
+      const anchor = mx > W * 0.72 ? 'end' : (mx < W * 0.24 ? 'start' : 'middle');
+      html += `
+        <line x1="${mx}" y1="${padT}" x2="${mx}" y2="${padT + plotH}" stroke="${clr}" stroke-width="1.3" stroke-dasharray="3 3" pointer-events="none" />
+        <text x="${mx}" y="${padT - 8}" text-anchor="${anchor}" font-size="12" font-weight="800" fill="${clr}">
+          최대변동 ${ml} (${fmtSigned(dVal)}개)
+        </text>
+      `;
+    }
+
+    svg.innerHTML = html;
+
+    const renderDodHover = (idx) => {
+      const dt = dates[idx] || { label: '', dow: '' };
+      const prevV = prevArr[idx] || 0;
+      const curV = item.dailyScaled[idx] || 0;
+      const d = curV - prevV;
+      const clr = d > 0 ? 'var(--error)' : (d < 0 ? 'var(--drop)' : 'var(--text-secondary)');
+      hoverBar.innerHTML = `
+        <strong>${dt.label} (${dt.dow})</strong>
+        <span>이전일(${state.compareSnapDate}): <strong>${fmt(prevV)}개</strong></span>
+        <span>현재일(${state.currentSnapDate}): <strong>${fmt(curV)}개</strong></span>
+        <span style="color: ${clr}; font-weight: 800;">일별 변동 ${fmtSigned(d)}개</span>
+      `;
+    };
+    renderDodHover(maxDeltaIdx >= 0 ? maxDeltaIdx : 0);
+    svg.querySelectorAll('.daily-col').forEach((g) => {
+      g.addEventListener('mouseenter', () => renderDodHover(Number(g.getAttribute('data-day-idx'))));
+    });
+    return;
+  }
+
+  // [모드 A] 기본: 3M 물동 대비 일자별 계획 이탈 시점 추적
+  if (titleEl) titleEl.textContent = `① 3M 물동 대비 일자별 계획 이탈 시점 추적 (${dates[0]?.label || ''} ~ ${dates[n - 1]?.label || ''})`;
+  if (subEl) subEl.innerHTML = `누적 Live 계획선이 3M 물동 기준선에서 <strong>언제부터·얼마나</strong> 벗어나는지 상세히 표시합니다.`;
 
   const maxCum = Math.max(10, item.activeBase31, ...item.cumLive, ...item.cumBase) * 1.14;
   const maxDaily = Math.max(10, ...item.dailyScaled);
   const yCum = (v) => padT + plotH - (Math.max(0, v) / maxCum) * plotH;
-  // 일일 막대는 하단 38% 높이로 은은하게 배치하여 누적 이탈선을 가리지 않도록 구성
   const barMaxH = plotH * 0.36;
-  const colW = plotW / n;
   const barW = Math.max(5, colW * 0.56);
 
   let html = '';
@@ -964,7 +1427,6 @@ function renderDailyChart(item) {
 
   svg.innerHTML = html;
 
-  const hoverBar = document.getElementById('dailyHoverInfo');
   const defaultIdx = item.firstDevIdx >= 0 ? item.firstDevIdx : n - 1;
   const renderHoverText = (idx) => {
     const dt = dates[idx] || { label: '', dow: '' };
@@ -1380,19 +1842,49 @@ async function parseXlsxSheet(file, preferLatestWeek = false) {
   return { sheetName: chosenName, rows };
 }
 
+function extractDateFromFilename(fileName) {
+  const m = String(fileName || '').match(/(20\d{2})[-_.]?(\d{2})[-_.]?(\d{2})/);
+  if (m) return `${m[1]}-${m[2]}-${m[3]}`;
+  return new Date().toISOString().slice(0, 10);
+}
+
+function buildDatesMetaFromStart(startDateStr, count = 31) {
+  const parts = String(startDateStr || '').split('-').map(Number);
+  const base = parts.length === 3 ? new Date(parts[0], parts[1] - 1, parts[2]) : new Date();
+  const wkKr = ['일', '월', '화', '수', '목', '금', '토'];
+  const dateCols = ['T','U','V','W','X','Y','Z','AA','AB','AC','AD','AE','AF','AG','AH','AI','AJ','AK','AL','AM','AN','AO','AP','AQ','AR','AS','AT','AU','AV','AW','AX'];
+  const out = [];
+  for (let i = 0; i < count; i++) {
+    const d = new Date(base.getTime());
+    d.setDate(base.getDate() + i);
+    const mm = String(d.getMonth() + 1).padStart(2, '0');
+    const dd = String(d.getDate()).padStart(2, '0');
+    out.push({
+      col: dateCols[i] || `C${i}`,
+      label: `${mm}/${dd}`,
+      dow: wkKr[d.getDay()],
+      isWeekend: d.getDay() === 0 || d.getDay() === 6,
+      month: d.getMonth() + 1,
+    });
+  }
+  return out;
+}
+
 async function handleCustomExcelUpload() {
   const f3m = document.getElementById('file3mInput').files[0];
   const fLive = document.getElementById('fileLiveInput').files[0];
+  const dateInputVal = (document.getElementById('livePlanDateInput')?.value || '').trim();
   const msg = document.getElementById('uploadStatusMsg');
   if (!f3m && !fLive) {
     msg.textContent = '업로드할 엑셀(.xlsx) 파일을 선택해 주세요.';
     return;
   }
-  msg.textContent = '엑셀 파싱 중... (수동 입력된 CKD 발주수량은 유지됩니다)';
+  msg.textContent = '엑셀 파싱 및 이력 저장 중... (수동 입력된 CKD 발주수량은 유지됩니다)';
   try {
     const byPn = {};
     rawDataset.items.forEach((it) => { byPn[it.pn] = JSON.parse(JSON.stringify(it)); });
 
+    // 1) 1~2주 간격 3M 이동물동 업데이트 + IndexedDB 보존
     if (f3m) {
       const { sheetName, rows } = await parseXlsxSheet(f3m, true);
       if (rows[1]) {
@@ -1400,12 +1892,13 @@ async function handleCustomExcelUpload() {
         if (rows[1].F) monthLabels.m01 = String(rows[1].F).trim();
         if (rows[1].G) monthLabels.m02 = String(rows[1].G).trim();
       }
+      const saved3mByPn = {};
       Object.entries(rows).forEach(([rStr, row]) => {
         const r = Number(rStr);
         if (r <= 1) return;
         const pn = String(row.A || '').trim().toUpperCase();
         if (!pn || pn === 'P/NO') return;
-        const ratio = Number(row.D) || 1;
+        const ratio = Number(row.D) || 0;
         const m12 = Math.round(Number(row.E) || 0);
         const m01 = Math.round(Number(row.F) || 0);
         const m02 = Math.round(Number(row.G) || 0);
@@ -1423,16 +1916,29 @@ async function handleCustomExcelUpload() {
         cur.m12 = m12; cur.m01 = m01; cur.m02 = m02;
         cur.m12a = m12a; cur.m01a = m01a; cur.m02a = m02a;
         byPn[pn] = cur;
+        saved3mByPn[pn] = {
+          in3m: 1, model: cur.model, part: cur.part, ratio,
+          m12, m01, m02, m12a, m01a, m02a,
+        };
       });
       rawDataset.meta.f1Name = `${f3m.name} (${sheetName})`;
+      await idbPut(IDB_STORE_META, {
+        key: 'latest_3m',
+        f1Name: rawDataset.meta.f1Name,
+        monthLabels: { ...monthLabels },
+        updatedAt: new Date().toISOString(),
+        itemsByPn: saved3mByPn,
+      });
     }
 
+    // 2) 매일 업데이트하는 PLAN_LIST Live 계획 -> 기준일자별 스냅샷 자동 저장!
     if (fLive) {
       const { rows } = await parseXlsxSheet(fLive, false);
       const dateCols = ['T','U','V','W','X','Y','Z','AA','AB','AC','AD','AE','AF','AG','AH','AI','AJ','AK','AL','AM','AN','AO','AP','AQ','AR','AS','AT','AU','AV','AW','AX'];
-      Object.values(byPn).forEach((it) => {
-        it.q = 0; it.r = 0; it.lines = []; it.d = new Array(31).fill(0);
-      });
+      const snapDate = dateInputVal || extractDateFromFilename(fLive.name);
+      const datesMeta = buildDatesMetaFromStart(snapDate, dateCols.length);
+
+      const snapPns = {};
       Object.entries(rows).forEach(([rStr, row]) => {
         const r = Number(rStr);
         if (r <= 2) return;
@@ -1440,29 +1946,178 @@ async function handleCustomExcelUpload() {
         if (!pn || pn === 'GRAND TOTAL') return;
         const planR = Math.round(Number(row.R) || 0);
         const stockQ = Math.round(Number(row.Q) || 0);
-        if (!byPn[pn] && planR === 0) return;
-        const cur = byPn[pn] || {
-          pn, in3m: 0, cat: '3M외(돌발)', model: '-', part: '-', proj: '-', ratio: 1,
-          m12: 0, m01: 0, m02: 0, m12a: 0, m01a: 0, m02a: 0,
-          lines: [], q: 0, r: 0, pod: 0, poo: 0, shd: 0, sho: 0, d: new Array(31).fill(0), wh: [],
-        };
         const ln = String(row.A || '').trim();
-        if (ln && ln !== '재고' && !cur.lines.includes(ln)) cur.lines.push(ln);
-        cur.q += stockQ;
-        cur.r += planR;
-        dateCols.forEach((c, idx) => { cur.d[idx] += Math.round(Number(row[c]) || 0); });
-        byPn[pn] = cur;
+
+        const rec = snapPns[pn] || {
+          r: 0, q: 0, d: new Array(dateCols.length).fill(0), lines: [],
+          pod: 0, poo: 0, shd: 0, sho: 0,
+        };
+        if (ln && ln !== '재고' && !rec.lines.includes(ln)) rec.lines.push(ln);
+        rec.q += stockQ;
+        rec.r += planR;
+        rec.pod += Math.round((Number(row.C) || 0) + (Number(row.D) || 0) + (Number(row.G) || 0));
+        rec.poo += Math.round((Number(row.E) || 0) + (Number(row.F) || 0));
+        rec.shd += Math.round((Number(row.M) || 0) + (Number(row.N) || 0));
+        rec.sho += Math.round((Number(row.O) || 0) + (Number(row.P) || 0));
+        dateCols.forEach((c, idx) => { rec.d[idx] += Math.round(Number(row[c]) || 0); });
+        snapPns[pn] = rec;
       });
-      rawDataset.meta.f2Name = fLive.name;
+
+      const newSnapshot = {
+        date: snapDate,
+        fileName: fLive.name,
+        savedAt: new Date().toISOString(),
+        dates: datesMeta,
+        pns: snapPns,
+      };
+
+      const prevCurrentDate = state.currentSnapDate;
+      dailySnapshots[snapDate] = newSnapshot;
+      await idbPut(IDB_STORE_SNAPS, newSnapshot);
+
+      rawDataset.items = Object.values(byPn);
+      state.currentSnapDate = snapDate;
+      if (prevCurrentDate && prevCurrentDate !== snapDate && dailySnapshots[prevCurrentDate]) {
+        state.compareSnapDate = prevCurrentDate;
+      }
+      applySnapshotToDataset(snapDate);
+    } else {
+      rawDataset.items = Object.values(byPn);
     }
 
-    rawDataset.items = Object.values(byPn);
     populateLineOptions();
+    syncSnapshotSelectors();
     renderAll();
     document.getElementById('uploadModal').classList.add('hidden');
     msg.textContent = '';
   } catch (err) {
     msg.textContent = '파싱 오류: ' + err.message;
+  }
+}
+
+/* =========================================================================
+ * 7-B. 일일 Live 스냅샷 이력 관리 모달 & JSON 백업/복원
+ * ========================================================================= */
+function renderSnapshotModalList() {
+  const box = document.getElementById('snapshotListBox');
+  const datesDesc = getSortedSnapDates().reverse();
+  if (!box) return;
+
+  if (!datesDesc.length) {
+    box.innerHTML = `<div style="padding: 18px; text-align: center; color: var(--text-muted);">저장된 일일 스냅샷이 없습니다.</div>`;
+    return;
+  }
+
+  box.innerHTML = datesDesc.map((dt) => {
+    const s = dailySnapshots[dt];
+    const pnsObj = s.pns || {};
+    const pnCnt = Object.keys(pnsObj).length;
+    const sumR = Object.values(pnsObj).reduce((acc, v) => acc + (v.r || 0), 0);
+    const sumQ = Object.values(pnsObj).reduce((acc, v) => acc + (v.q || 0), 0);
+    const isCur = dt === state.currentSnapDate;
+    const isCmp = dt === state.compareSnapDate;
+
+    return `
+      <div style="display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; padding: 10px 12px; border-bottom: 1px solid var(--border);">
+        <div style="display: flex; flex-direction: column; gap: 2px;">
+          <div style="display: flex; align-items: center; gap: 6px;">
+            <strong class="mono" style="font-size: 14px;">${dt}</strong>
+            ${isCur ? `<span class="badge badge-ckd">현재 보기</span>` : ''}
+            ${isCmp ? `<span class="badge badge-warning">비교 기준일</span>` : ''}
+          </div>
+          <div class="mono" style="font-size: 12px; color: var(--text-muted);">
+            ${s.fileName || ''} · ${pnCnt}개 품번 · 원계획 ${fmt(sumR)} · 총재고 ${fmt(sumQ)}
+          </div>
+        </div>
+        <div style="display: flex; align-items: center; gap: 6px;">
+          ${!isCur ? `<button type="button" class="mini-reset-btn" data-snap-use-cur="${dt}">현재로 보기</button>` : ''}
+          ${!isCur && !isCmp ? `<button type="button" class="mini-reset-btn" data-snap-use-cmp="${dt}">비교일 지정</button>` : ''}
+          ${datesDesc.length > 1 ? `<button type="button" class="mini-reset-btn" data-snap-del="${dt}">삭제</button>` : ''}
+        </div>
+      </div>
+    `;
+  }).join('');
+
+  box.querySelectorAll('[data-snap-use-cur]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      state.currentSnapDate = btn.getAttribute('data-snap-use-cur');
+      applySnapshotToDataset(state.currentSnapDate);
+      populateLineOptions();
+      syncSnapshotSelectors();
+      renderSnapshotModalList();
+      renderAll();
+    });
+  });
+
+  box.querySelectorAll('[data-snap-use-cmp]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      state.compareSnapDate = btn.getAttribute('data-snap-use-cmp');
+      syncSnapshotSelectors();
+      renderSnapshotModalList();
+      renderAll();
+    });
+  });
+
+  box.querySelectorAll('[data-snap-del]').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      const target = btn.getAttribute('data-snap-del');
+      delete dailySnapshots[target];
+      await idbDelete(IDB_STORE_SNAPS, target);
+      const remain = getSortedSnapDates();
+      if (state.currentSnapDate === target) {
+        state.currentSnapDate = remain[remain.length - 1] || '';
+        if (state.currentSnapDate) applySnapshotToDataset(state.currentSnapDate);
+      }
+      if (state.compareSnapDate === target) state.compareSnapDate = '';
+      syncSnapshotSelectors();
+      renderSnapshotModalList();
+      renderAll();
+    });
+  });
+}
+
+function exportSnapshotsJson() {
+  const payload = {
+    updatedAt: new Date().toISOString().slice(0, 10),
+    snapshots: getSortedSnapDates().map((d) => dailySnapshots[d]),
+  };
+  const blob = new Blob([JSON.stringify(payload)], { type: 'application/json;charset=utf-8;' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = `daily-snapshots-${payload.updatedAt}.json`;
+  a.click();
+  URL.revokeObjectURL(url);
+  document.getElementById('snapshotModalMsg').textContent = `총 ${payload.snapshots.length}일치 이력이 JSON으로 백업되었습니다.`;
+}
+
+async function importSnapshotsJson(file) {
+  const msg = document.getElementById('snapshotModalMsg');
+  try {
+    const text = await file.text();
+    const data = JSON.parse(text);
+    const list = Array.isArray(data.snapshots) ? data.snapshots : [];
+    let added = 0;
+    for (const s of list) {
+      if (s && s.date && s.pns) {
+        dailySnapshots[s.date] = s;
+        await idbPut(IDB_STORE_SNAPS, s);
+        added++;
+      }
+    }
+    const datesAsc = getSortedSnapDates();
+    if (datesAsc.length) {
+      state.currentSnapDate = datesAsc[datesAsc.length - 1];
+      state.compareSnapDate = datesAsc.length >= 2 ? datesAsc[datesAsc.length - 2] : '';
+      applySnapshotToDataset(state.currentSnapDate);
+    }
+    populateLineOptions();
+    syncSnapshotSelectors();
+    renderSnapshotModalList();
+    renderAll();
+    msg.textContent = `${added}일치 일일 스냅샷 이력을 불러와 저장했습니다.`;
+  } catch (err) {
+    msg.textContent = `백업 불러오기 오류: ${err.message}`;
   }
 }
 
@@ -1573,8 +2228,68 @@ document.getElementById('downloadCkdJsonBtn').addEventListener('click', () => {
   URL.revokeObjectURL(url);
 });
 
+// 일일 Live 비교분석 바 & 차트 ① 모드 전환 이벤트
+document.getElementById('currentSnapSelect').addEventListener('change', (e) => {
+  state.currentSnapDate = e.target.value;
+  applySnapshotToDataset(state.currentSnapDate);
+  populateLineOptions();
+  syncSnapshotSelectors();
+  renderAll();
+});
+
+document.getElementById('compareSnapSelect').addEventListener('change', (e) => {
+  state.compareSnapDate = e.target.value;
+  renderAll();
+});
+
+document.getElementById('filterDodChangedBtn').addEventListener('click', () => {
+  state.onlyDodChanged = !state.onlyDodChanged;
+  if (state.onlyDodChanged) {
+    state.sortBy = 'LIVE_DOD_DIFF';
+    const sortEl = document.getElementById('sortSelect');
+    if (sortEl) sortEl.value = 'LIVE_DOD_DIFF';
+  }
+  renderAll();
+});
+
+document.getElementById('chart1Mode3mBtn').addEventListener('click', () => {
+  state.chart1Mode = '3M';
+  renderAll();
+});
+
+document.getElementById('chart1ModeDodBtn').addEventListener('click', () => {
+  state.chart1Mode = 'DOD';
+  renderAll();
+});
+
+// 스냅샷 이력 관리 모달 이벤트
+document.getElementById('openSnapshotModalBtn').addEventListener('click', () => {
+  renderSnapshotModalList();
+  document.getElementById('snapshotModalMsg').textContent = '';
+  document.getElementById('snapshotModal').classList.remove('hidden');
+});
+document.getElementById('closeSnapshotModalBtn').addEventListener('click', () => {
+  document.getElementById('snapshotModal').classList.add('hidden');
+});
+document.getElementById('exportSnapshotsBtn').addEventListener('click', exportSnapshotsJson);
+document.getElementById('importSnapshotsInput').addEventListener('change', (e) => {
+  const f = e.target.files[0];
+  if (f) importSnapshotsJson(f);
+  e.target.value = '';
+});
+
 // 엑셀 업로드 & CSV 내보내기
+document.getElementById('fileLiveInput').addEventListener('change', (e) => {
+  const f = e.target.files[0];
+  if (f) {
+    const dtInp = document.getElementById('livePlanDateInput');
+    if (dtInp) dtInp.value = extractDateFromFilename(f.name);
+  }
+});
+
 document.getElementById('openUploadBtn').addEventListener('click', () => {
+  const dtInp = document.getElementById('livePlanDateInput');
+  if (dtInp && !dtInp.value) dtInp.value = new Date().toISOString().slice(0, 10);
   document.getElementById('uploadModal').classList.remove('hidden');
 });
 document.getElementById('closeUploadBtn').addEventListener('click', () => {
