@@ -6,7 +6,7 @@
       "id": "psi-live-ckd-dashboard",
       "category": "생산팀",
       "type": "웹",
-      "status": "운영중",
+      "status": "개발 운영중",
       "title": "3M 물동 · CKD 발주 · 데일리 Live 이탈 현황판",
       "developer": "이루다",
       "summary": "3개월 이동물동·월별 CKD 발주 대비 데일리 Live 이탈 품번 및 총재고(Q열) 결품일 실시간 감지",

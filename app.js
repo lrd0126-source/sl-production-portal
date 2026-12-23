@@ -59,6 +59,7 @@ function escapeHtml(str) {
 
 function getStatusBadgeClass(status) {
   if (status === '운영중') return 'badge-status-active';
+  if (status === '개발 운영중') return 'badge-status-dev-active';
   if (status === '개발중') return 'badge-status-dev';
   if (status === '점검중') return 'badge-status-maint';
   return 'badge-status-default';
@@ -145,7 +146,7 @@ function populateFilters() {
 function updateStats() {
   const total = state.programs.length;
   const active = state.programs.filter((p) => p.status === '운영중').length;
-  const dev = state.programs.filter((p) => p.status === '개발중').length;
+  const dev = state.programs.filter((p) => p.status === '개발중' || p.status === '개발 운영중').length;
   const maint = state.programs.filter((p) => p.status === '점검중').length;
 
   els.totalCountBadge.textContent = `${total}건`;

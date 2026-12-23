@@ -319,6 +319,11 @@ body {
   color: var(--green-text);
 }
 
+.badge-status-dev-active {
+  background: #e0f7f4;
+  color: #0f766e;
+}
+
 .badge-status-dev {
   background: var(--rose-bg);
   color: var(--rose-text);
