@@ -86,9 +86,10 @@
 
         <!-- 정렬 -->
         <select id="sortSelect" class="select-ctrl">
-          <option value="ABS_DIFF">정렬: 이탈수량 큰 순</option>
-          <option value="SURGE_QTY">정렬: 상방 급등순 (▲)</option>
-          <option value="DROP_QTY">정렬: 하방 급감순 (▼)</option>
+          <option value="PCT_ABS" selected>정렬: 이탈률(%) 높은 순</option>
+          <option value="SURGE_PCT">정렬: 상방 급등률(%) 순 (▲)</option>
+          <option value="DROP_PCT">정렬: 하방 급감률(%) 순 (▼)</option>
+          <option value="ABS_DIFF">정렬: 이탈수량 큰 순 (개)</option>
           <option value="SHORTAGE">정렬: 총재고(Q) 부족순</option>
           <option value="DDAY">정렬: 결품 소진일 임박순</option>
           <option value="CKD_MANUAL">정렬: CKD 수동고정 우선</option>

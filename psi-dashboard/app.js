@@ -13,6 +13,12 @@ const CKD_JSON_URL = './data/ckd-orders.json';
 const LS_CKD_KEY = 'sl_psi_ckd_overrides_v1';
 const LS_THEME_KEY = 'sl_psi_theme_v1';
 
+// 하방 급감 이탈에서 제외할 품번 목록 (필요 시 여기에 품번 추가/삭제)
+const DROP_EXCLUDED_PNS = new Set([
+  'EAQ61400808',
+  'EAQ61400814',
+]);
+
 let rawDataset = { meta: {}, dates: [], items: [] };
 let monthLabels = { m12: '12월', m01: '1월', m02: '2월' };
 
@@ -27,7 +33,7 @@ const state = {
   catFilter: 'ALL',
   lineFilter: 'ALL',
   search: '',
-  sortBy: 'ABS_DIFF',
+  sortBy: 'PCT_ABS',
   selectedPn: 'EAD63647033',
 };
 
@@ -195,13 +201,14 @@ function computeItems() {
     const diff = live31 - activeBase31;
     const pct = activeBase31 > 0 ? diff / activeBase31 : (live31 > 0 ? 9.99 : 0);
 
+    const isDropExcluded = DROP_EXCLUDED_PNS.has(it.pn);
     let status = 'NORMAL';
     if (activeBase31 === 0 && live31 > 0) {
       status = 'UNPLANNED';
     } else if (activeBase31 > 0 && pct >= th) {
       status = 'SURGE';
     } else if (activeBase31 > 0 && pct <= -th) {
-      status = 'DROP';
+      status = isDropExcluded ? 'DROP_EXCLUDED' : 'DROP';
     }
 
     const balance = stockQ - live31;
@@ -328,12 +335,22 @@ function renderAll() {
     return true;
   });
 
-  // 정렬
+  // 정렬 (기본: 퍼센테이지 % 순)
   filtered.sort((a, b) => {
+    const pctAbsOf = (x) => (x.status === 'DROP_EXCLUDED' ? 0 : Math.abs(x.pct));
     switch (state.sortBy) {
-      case 'SURGE_QTY': return b.diff - a.diff;
-      case 'DROP_QTY': return a.diff - b.diff;
-      case 'SHORTAGE': return a.balance - b.balance;
+      case 'SURGE_PCT': {
+        const d = b.pct - a.pct;
+        return Math.abs(d) > 1e-6 ? d : b.diff - a.diff;
+      }
+      case 'DROP_PCT': {
+        const d = a.pct - b.pct;
+        return Math.abs(d) > 1e-6 ? d : a.diff - b.diff;
+      }
+      case 'ABS_DIFF':
+        return b.absDiff - a.absDiff;
+      case 'SHORTAGE':
+        return a.balance - b.balance;
       case 'DDAY': {
         const da = a.stockoutIdx === -1 ? 999 : a.stockoutIdx;
         const db = b.stockoutIdx === -1 ? 999 : b.stockoutIdx;
@@ -341,11 +358,13 @@ function renderAll() {
       }
       case 'CKD_MANUAL': {
         if (a.isCkdManual !== b.isCkdManual) return a.isCkdManual ? -1 : 1;
-        return b.absDiff - a.absDiff;
+        return pctAbsOf(b) - pctAbsOf(a) || b.absDiff - a.absDiff;
       }
-      case 'ABS_DIFF':
-      default:
-        return b.absDiff - a.absDiff;
+      case 'PCT_ABS':
+      default: {
+        const d = pctAbsOf(b) - pctAbsOf(a);
+        return Math.abs(d) > 1e-6 ? d : b.absDiff - a.absDiff;
+      }
     }
   });
 
@@ -384,6 +403,8 @@ function renderPnList(list) {
       badgeHtml = `<span class="badge badge-warning mono">⚡ 돌발</span>`;
     } else if (x.status === 'DROP') {
       badgeHtml = `<span class="badge badge-drop mono">▼ ${Math.round(x.pct * 100)}%</span>`;
+    } else if (x.status === 'DROP_EXCLUDED') {
+      badgeHtml = `<span class="badge badge-neutral mono">하방제외</span>`;
     } else {
       const sp = x.activeBase31 > 0 ? `${x.pct >= 0 ? '+' : ''}${Math.round(x.pct * 100)}%` : '0%';
       badgeHtml = `<span class="badge badge-neutral mono">${sp}</span>`;
@@ -403,12 +424,17 @@ function renderPnList(list) {
       stockSub = `<span class="mono" style="color: var(--text-muted); font-size: 11px;">충분</span>`;
     }
 
-    const barRatio = Math.min(1, Math.sqrt(x.absDiff / maxAbsDiff));
+    const useQtyBar = state.sortBy === 'ABS_DIFF';
+    const barRatio = useQtyBar
+      ? Math.min(1, Math.sqrt(x.absDiff / maxAbsDiff))
+      : Math.min(1, Math.abs(x.pct) / 2.0);
     const halfPct = Math.round(barRatio * 50);
     const isPos = x.diff >= 0;
     const barColor = x.status === 'UNPLANNED'
       ? 'var(--warning)'
-      : (isPos ? (x.status === 'SURGE' ? 'var(--error)' : 'var(--text-muted)') : 'var(--drop)');
+      : (x.status === 'DROP_EXCLUDED'
+        ? 'var(--text-muted)'
+        : (isPos ? (x.status === 'SURGE' ? 'var(--error)' : 'var(--text-muted)') : 'var(--drop)'));
 
     const lineText = (x.lines && x.lines.length) ? x.lines.join(',') : '미배정';
     const ratioNote = (x.in3m && x.ratio > 0 && x.ratio !== 1) ? ` · ${Math.round(x.ratio * 100)}%` : '';
@@ -505,6 +531,10 @@ function renderDetailInspector(item) {
     badge.className = 'badge badge-drop';
     badge.textContent = `▼ 하방 급감 (${Math.round(item.pct * 100)}%)`;
     summary.textContent = `${baseName}(${fmt(item.activeBase31)}개) 대비 데일리 Live 계획이 ${fmtSigned(item.diff)}개 급감했습니다. 기발주 CKD 및 보유재고(${fmt(item.stockQ)}개) 과잉·체화 위험이 있습니다.`;
+  } else if (item.status === 'DROP_EXCLUDED') {
+    badge.className = 'badge badge-neutral';
+    badge.textContent = `하방 급감 제외 품번 (${Math.round(item.pct * 100)}%)`;
+    summary.textContent = `하방 급감 이탈 경보 제외 대상 품번(DROP_EXCLUDED_PNS)으로 설정되어 하방 급감 집계에서 제외됩니다.`;
   } else {
     badge.className = 'badge badge-success';
     badge.textContent = `✓ 정상 범위 (${item.pct >= 0 ? '+' : ''}${Math.round(item.pct * 100)}%)`;
@@ -1267,7 +1297,21 @@ document.getElementById('sortSelect').addEventListener('change', (e) => {
 
 document.querySelectorAll('[data-status-filter]').forEach((card) => {
   card.addEventListener('click', () => {
-    state.statusFilter = card.getAttribute('data-status-filter');
+    const nextFilter = card.getAttribute('data-status-filter');
+    state.statusFilter = nextFilter;
+    if (nextFilter === 'SURGE') {
+      state.sortBy = 'SURGE_PCT';
+    } else if (nextFilter === 'DROP') {
+      state.sortBy = 'DROP_PCT';
+    } else if (nextFilter === 'ALL' || nextFilter === 'UNPLANNED') {
+      state.sortBy = 'PCT_ABS';
+    } else if (nextFilter === 'STOCKOUT') {
+      state.sortBy = 'DDAY';
+    } else if (nextFilter === 'CKD_MANUAL') {
+      state.sortBy = 'CKD_MANUAL';
+    }
+    const sortEl = document.getElementById('sortSelect');
+    if (sortEl) sortEl.value = state.sortBy;
     renderAll();
   });
 });
