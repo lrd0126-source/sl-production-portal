@@ -353,53 +353,6 @@ body {
   background: var(--warning-bg);
 }
 
-/* Customer Claim & Action Verdict Bar */
-.claim-verdict-bar {
-  background: var(--error-bg);
-  border: 1px solid var(--error-border);
-  border-radius: var(--radius-md);
-  padding: 11px 16px;
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-}
-
-.report-table {
-  width: 100%;
-  border-collapse: collapse;
-  font-size: 13px;
-}
-.report-table th, .report-table td {
-  padding: 8px 10px;
-  border-bottom: 1px solid var(--border);
-  text-align: left;
-}
-.report-table th {
-  background: var(--surface-alt);
-  font-weight: 700;
-  color: var(--text-secondary);
-  white-space: nowrap;
-}
-.report-table td.num, .report-table th.num {
-  text-align: right;
-}
-
-@media print {
-  body * { visibility: hidden !important; }
-  #claimReportPrintArea, #claimReportPrintArea * { visibility: visible !important; }
-  #claimReportPrintArea {
-    position: fixed !important;
-    inset: 0 !important;
-    background: #ffffff !important;
-    color: #0f172a !important;
-    padding: 20px !important;
-    overflow: visible !important;
-  }
-  .no-print { display: none !important; }
-}
-
 /* 6 KPI Radar Cards */
 .kpi-grid {
   display: grid;

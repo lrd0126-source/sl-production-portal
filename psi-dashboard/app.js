@@ -13,7 +13,6 @@ const CKD_JSON_URL = './data/ckd-orders.json';
 const SNAPSHOT_JSON_URL = './data/daily-snapshots.json';
 const LS_CKD_KEY = 'sl_psi_ckd_overrides_v2';
 const LS_THEME_KEY = 'sl_psi_theme_v1';
-const LS_COST_KEY = 'sl_psi_cost_cfg_v1';
 const IDB_NAME = 'sl_psi_history_db_v1';
 const IDB_STORE_SNAPS = 'daily_snapshots';
 const IDB_STORE_META = 'meta_store';
@@ -27,7 +26,6 @@ const DROP_EXCLUDED_PNS = new Set([
 let rawDataset = { meta: {}, dates: [], items: [] };
 let monthLabels = { m12: '12월', m01: '1월', m02: '2월' };
 let ckdOverrides = {};
-let costConfig = { uph: 150, hourlyRateMan: 3.5 };
 
 // 일자별 저장된 Live PLAN_LIST 스냅샷 맵: { 'YYYY-MM-DD': { date, fileName, savedAt, dates, pns } }
 let dailySnapshots = {};
@@ -37,7 +35,6 @@ const state = {
   compareBase: 'CKD',   // 'CKD' = (3M 물동 + CKD 발주) 합산 기준 | '3M' = 순수 3M 물동 기준
   useRatioAdj: true,
   statusFilter: 'ALL',  // ALL | SURGE | UNPLANNED | DROP | STOCKOUT | CKD_MANUAL
-  claimFilter: '',      // '' | 'IMPOSSIBLE' | 'OVERTIME'
   catFilter: 'ALL',
   lineFilter: 'ALL',
   search: '',
@@ -527,21 +524,6 @@ function computeItems() {
       });
     }
 
-    // [핵심 판정] 물동대로 준비했으나 Live 급변으로 인한 대응불가 / 잔업·특근비 청구 대상 판정
-    const isPositiveShock = status === 'SURGE' || status === 'UNPLANNED' || (hasCompare && dodDiff > 0 && dodPct >= 0.2);
-    const extraQty = isPositiveShock ? Math.max(diff > 0 ? diff : 0, dodDiff > 0 ? dodDiff : 0) : 0;
-    const estHours = extraQty > 0 ? Math.max(1, Math.ceil(extraQty / Math.max(1, costConfig.uph))) : 0;
-    const estCostMan = Math.round(estHours * costConfig.hourlyRateMan);
-
-    let claimType = 'NORMAL';
-    if (isPositiveShock && isStockout) {
-      claimType = 'IMPOSSIBLE'; // 물동 초과/급변 + 보유 총재고 소진(결품) -> 대응불가(납기협의/긴급특송)
-    } else if (isPositiveShock) {
-      claimType = 'OVERTIME';   // 물동 초과/급변 대응을 위한 야간 잔업·주말 특근비 청구 대상
-    } else if (status === 'DROP' && stockQ > live31) {
-      claimType = 'REWORK';     // 물동대로 준비했으나 급감 -> 재고 체화·재작업 손실
-    }
-
     return {
       ...it,
       ratio,
@@ -578,10 +560,6 @@ function computeItems() {
       dodPct,
       hasDodChange,
       prevDailyByLabel,
-      claimType,
-      extraQty,
-      estHours,
-      estCostMan,
     };
   });
 }
@@ -668,28 +646,6 @@ function renderAll() {
   const urgentD7 = stockouts.filter((x) => x.stockoutIdx >= 0 && x.stockoutIdx <= 6);
   const manualCkds = all.filter((x) => x.isCkdManual);
 
-  // 대응불가 & 잔업·특근 청구 대상 집계 바 갱신
-  const impossibleList = all.filter((x) => x.claimType === 'IMPOSSIBLE');
-  const overtimeList = all.filter((x) => x.claimType === 'OVERTIME');
-  const claimTargets = [...impossibleList, ...overtimeList];
-  const totalExtraQty = claimTargets.reduce((s, x) => s + x.extraQty, 0);
-  const totalEstHours = claimTargets.reduce((s, x) => s + x.estHours, 0);
-  const totalEstCost = claimTargets.reduce((s, x) => s + x.estCostMan, 0);
-
-  const impCntEl = document.getElementById('verdictImpossibleCnt');
-  const otCntEl = document.getElementById('verdictOvertimeCnt');
-  const costSumEl = document.getElementById('verdictCostSummary');
-  if (impCntEl) impCntEl.textContent = fmt(impossibleList.length);
-  if (otCntEl) otCntEl.textContent = fmt(overtimeList.length);
-  if (costSumEl) {
-    costSumEl.textContent =
-      `초과물량 +${fmt(totalExtraQty)}개 · 예상 추가공수 ${fmt(totalEstHours)}h · 예상 잔업·특근 청구비 ${fmt(totalEstCost)}만원`;
-  }
-  const impBtn = document.getElementById('filterImpossibleBtn');
-  const otBtn = document.getElementById('filterOvertimeBtn');
-  if (impBtn) impBtn.classList.toggle('btn-primary', state.claimFilter === 'IMPOSSIBLE');
-  if (otBtn) otBtn.classList.toggle('btn-primary', state.claimFilter === 'OVERTIME');
-
   const sumBase = all.reduce((s, x) => s + x.activeBase31, 0);
   const sumLive = all.reduce((s, x) => s + x.live31, 0);
   const sumSurgeDiff = surges.reduce((s, x) => s + x.diff, 0);
@@ -725,12 +681,11 @@ function renderAll() {
 
   document.querySelectorAll('[data-status-filter]').forEach((card) => {
     const f = card.getAttribute('data-status-filter');
-    card.classList.toggle('active-card', !state.claimFilter && f === state.statusFilter);
+    card.classList.toggle('active-card', f === state.statusFilter);
   });
 
   // 필터링
   const filtered = all.filter((x) => {
-    if (state.claimFilter && x.claimType !== state.claimFilter) return false;
     if (state.onlyDodChanged && !x.hasDodChange) return false;
     if (state.statusFilter === 'SURGE' && x.status !== 'SURGE') return false;
     if (state.statusFilter === 'UNPLANNED' && x.status !== 'UNPLANNED') return false;
@@ -848,12 +803,7 @@ function renderPnList(list) {
     }
 
     let stockSub = '';
-    if (x.claimType === 'IMPOSSIBLE') {
-      const dLbl = x.stockoutIdx >= 0 && dates[x.stockoutIdx] ? dates[x.stockoutIdx].label : '기간내';
-      stockSub = `<span class="badge badge-error mono" style="font-size: 11px; padding: 1px 6px;">🚨 대응불가(${dLbl})</span>`;
-    } else if (x.claimType === 'OVERTIME') {
-      stockSub = `<span class="badge badge-warning mono" style="font-size: 11px; padding: 1px 6px;">💰 잔업청구 ~${fmt(x.estCostMan)}만</span>`;
-    } else if (x.isStockout) {
+    if (x.isStockout) {
       if (x.stockoutIdx >= 0 && x.stockoutIdx <= 6) {
         const dLbl = dates[x.stockoutIdx]?.label || `D+${x.stockoutIdx}`;
         stockSub = `<span class="mono" style="color: var(--error); font-weight: 700; font-size: 12.5px;">${dLbl}결품</span>`;
@@ -2348,180 +2298,4 @@ document.getElementById('closeUploadBtn').addEventListener('click', () => {
 document.getElementById('applyUploadBtn').addEventListener('click', handleCustomExcelUpload);
 document.getElementById('exportCsvBtn').addEventListener('click', exportCsv);
 
-/* =========================================================================
- * 7-C. 고객사 제출용 [대응불가 & 잔업·특근비 청구 근거 리포트]
- * ========================================================================= */
-function loadCostConfig() {
-  try {
-    const saved = JSON.parse(localStorage.getItem(LS_COST_KEY) || 'null');
-    if (saved && Number(saved.uph) > 0 && Number(saved.hourlyRateMan) > 0) {
-      costConfig = { uph: Number(saved.uph), hourlyRateMan: Number(saved.hourlyRateMan) };
-    }
-  } catch { /* ignore */ }
-}
-
-function getClaimReportItems() {
-  const all = computeItems();
-  return all
-    .filter((x) => x.claimType === 'IMPOSSIBLE' || x.claimType === 'OVERTIME')
-    .sort((a, b) => {
-      if (a.claimType !== b.claimType) return a.claimType === 'IMPOSSIBLE' ? -1 : 1;
-      return b.pct - a.pct || b.extraQty - a.extraQty;
-    });
-}
-
-function renderClaimReportModal() {
-  const uphInp = document.getElementById('cfgUphInput');
-  const rateInp = document.getElementById('cfgRateInput');
-  if (uphInp) uphInp.value = String(costConfig.uph);
-  if (rateInp) rateInp.value = String(costConfig.hourlyRateMan);
-
-  const items = getClaimReportItems();
-  const dates = rawDataset.dates || [];
-  const impItems = items.filter((x) => x.claimType === 'IMPOSSIBLE');
-  const otItems = items.filter((x) => x.claimType === 'OVERTIME');
-  const sumExtra = items.reduce((s, x) => s + x.extraQty, 0);
-  const sumHours = items.reduce((s, x) => s + x.estHours, 0);
-  const sumCost = items.reduce((s, x) => s + x.estCostMan, 0);
-
-  document.getElementById('claimReportMeta').textContent =
-    `기준일: ${state.currentSnapDate} · 3M 물동: ${rawDataset.meta?.f1Name || ''} · 경보 기준: ±${Math.round(state.threshold * 100)}% · 산출 단가: UPH ${costConfig.uph}개/h × ${costConfig.hourlyRateMan}만원/h`;
-
-  document.getElementById('claimReportKpiSummary').innerHTML = `
-    <div class="timeline-chip is-alert">
-      <span style="font-size: 12px; font-weight: 700; color: var(--error);">🚨 대응불가 (물동초과 + 재고소진)</span>
-      <strong class="mono" style="font-size: 18px; color: var(--error);">${fmt(impItems.length)}개 품번</strong>
-      <span style="font-size: 12px; color: var(--text-secondary);">납기 조정 또는 해외 긴급선적비 청구 필요</span>
-    </div>
-    <div class="timeline-chip is-warn">
-      <span style="font-size: 12px; font-weight: 700; color: var(--warning);">💰 잔업·특근비 청구 대상</span>
-      <strong class="mono" style="font-size: 18px; color: var(--warning);">${fmt(otItems.length)}개 품번</strong>
-      <span style="font-size: 12px; color: var(--text-secondary);">총 초과물량 +${fmt(sumExtra)}개 대응 투입</span>
-    </div>
-    <div class="timeline-chip is-alert">
-      <span style="font-size: 12px; font-weight: 700; color: var(--error);">예상 추가공수 &amp; 청구 금액</span>
-      <strong class="mono" style="font-size: 18px; color: var(--error);">${fmt(sumCost)}만원 (${fmt(sumHours)}h)</strong>
-      <span style="font-size: 12px; color: var(--text-secondary);">사내 UPH·단가 기준 실시간 산출</span>
-    </div>
-  `;
-
-  const tbody = document.getElementById('claimReportTableBody');
-  if (!items.length) {
-    tbody.innerHTML = `<tr><td colspan="10" style="text-align: center; padding: 20px; color: var(--text-muted);">현재 설정된 이탈 기준(±${Math.round(state.threshold * 100)}%)을 초과한 대응불가·청구 대상 품번이 없습니다.</td></tr>`;
-    return;
-  }
-
-  tbody.innerHTML = items.map((x) => {
-    const isImp = x.claimType === 'IMPOSSIBLE';
-    const vBadge = isImp
-      ? `<span class="badge badge-error">🚨 대응불가</span>`
-      : `<span class="badge badge-warning">💰 잔업·특근</span>`;
-    const onset = x.firstDevIdx >= 0 && dates[x.firstDevIdx]
-      ? `${dates[x.firstDevIdx].label}(${dates[x.firstDevIdx].dow})~`
-      : '-';
-    const ddayNote = isImp && x.stockoutIdx >= 0 && dates[x.stockoutIdx]
-      ? ` <strong style="color:var(--error)">(${dates[x.stockoutIdx].label}결품)</strong>`
-      : '';
-    const pctStr = x.activeBase31 > 0 ? `+${Math.round(x.pct * 100)}%` : '돌발';
-
-    return `
-      <tr>
-        <td>${vBadge}</td>
-        <td><strong>${x.pn}</strong> <span style="color: var(--text-muted)">(${(x.lines || []).join(',') || '-'})</span></td>
-        <td class="num">${Math.round((x.ratio || 0) * 100)}%</td>
-        <td class="num">${fmt(x.activeBase31)}</td>
-        <td class="num"><strong>${fmt(x.live31)}</strong></td>
-        <td class="num" style="color: var(--error); font-weight: 700;">+${fmt(x.extraQty)} (${pctStr})</td>
-        <td>${onset}${ddayNote}</td>
-        <td class="num">${fmt(x.stockQ)}</td>
-        <td class="num">${fmt(x.estHours)}h</td>
-        <td class="num" style="font-weight: 800; color: var(--error);">${fmt(x.estCostMan)}만원</td>
-      </tr>
-    `;
-  }).join('');
-}
-
-async function copyClaimSummaryText() {
-  const items = getClaimReportItems();
-  const dates = rawDataset.dates || [];
-  const imp = items.filter((x) => x.claimType === 'IMPOSSIBLE');
-  const ot = items.filter((x) => x.claimType === 'OVERTIME');
-  const sumExtra = items.reduce((s, x) => s + x.extraQty, 0);
-  const sumHours = items.reduce((s, x) => s + x.estHours, 0);
-  const sumCost = items.reduce((s, x) => s + x.estCostMan, 0);
-
-  const lines = [
-    `[SL전자 생산팀] 3M 이동물동 대비 Live 계획 급변 — 대응불가 및 잔업·특근비 협의 요청 (${state.currentSnapDate} 기준)`,
-    ``,
-    `1. 요약`,
-    `- 대응불가(물동초과 + 보유재고 소진): ${imp.length}개 품번 (납기 협의 또는 해외 긴급선적 필요)`,
-    `- 잔업·특근비 청구 대상(물동초과/급변): ${ot.length}개 품번`,
-    `- 총 초과물량: +${fmt(sumExtra)}개 / 예상 추가공수: ${fmt(sumHours)}h / 예상 잔업·특근비: ${fmt(sumCost)}만원 (UPH ${costConfig.uph}, ${costConfig.hourlyRateMan}만원/h 기준)`,
-    ``,
-    `2. 주요 대상 품번 (상위 15건)`,
-    ...items.slice(0, 15).map((x, idx) => {
-      const tag = x.claimType === 'IMPOSSIBLE' ? '[대응불가]' : '[잔업·특근]';
-      const onset = x.firstDevIdx >= 0 && dates[x.firstDevIdx] ? dates[x.firstDevIdx].label : '-';
-      const pctStr = x.activeBase31 > 0 ? `+${Math.round(x.pct * 100)}%` : '무계획돌발';
-      return `${idx + 1}. ${tag} ${x.pn} (${(x.lines || []).join(',') || '-'}, 비율 ${Math.round((x.ratio || 0) * 100)}%) | 3M+CKD ${fmt(x.activeBase31)} → Live ${fmt(x.live31)} (+${fmt(x.extraQty)}, ${pctStr}, ${onset}부터 이탈) | 총재고 ${fmt(x.stockQ)} | 예상 ${x.estHours}h / ${fmt(x.estCostMan)}만원`;
-    }),
-  ];
-
-  try {
-    await navigator.clipboard.writeText(lines.join('\n'));
-    document.getElementById('claimCopyMsg').textContent = '메일·메신저용 요약 텍스트가 클립보드에 복사되었습니다!';
-  } catch {
-    document.getElementById('claimCopyMsg').textContent = '복사 권한이 없어 인쇄/PDF 저장을 이용해 주세요.';
-  }
-}
-
-// 대응불가 / 잔업·특근 필터 & 고객사 청구 리포트 모달 이벤트
-document.getElementById('filterImpossibleBtn').addEventListener('click', () => {
-  state.claimFilter = state.claimFilter === 'IMPOSSIBLE' ? '' : 'IMPOSSIBLE';
-  if (state.claimFilter) {
-    state.sortBy = 'SURGE_PCT';
-    document.getElementById('sortSelect').value = 'SURGE_PCT';
-  }
-  renderAll();
-});
-
-document.getElementById('filterOvertimeBtn').addEventListener('click', () => {
-  state.claimFilter = state.claimFilter === 'OVERTIME' ? '' : 'OVERTIME';
-  if (state.claimFilter) {
-    state.sortBy = 'SURGE_PCT';
-    document.getElementById('sortSelect').value = 'SURGE_PCT';
-  }
-  renderAll();
-});
-
-const openClaimReport = () => {
-  renderClaimReportModal();
-  document.getElementById('claimCopyMsg').textContent = '';
-  document.getElementById('claimReportModal').classList.remove('hidden');
-};
-document.getElementById('openClaimReportBtn').addEventListener('click', openClaimReport);
-document.getElementById('openClaimReportBtn2').addEventListener('click', openClaimReport);
-document.getElementById('closeClaimReportBtn').addEventListener('click', () => {
-  document.getElementById('claimReportModal').classList.add('hidden');
-});
-document.getElementById('applyCostCfgBtn').addEventListener('click', () => {
-  const uph = Number(document.getElementById('cfgUphInput').value);
-  const rate = Number(document.getElementById('cfgRateInput').value);
-  if (uph > 0 && rate > 0) {
-    costConfig = { uph, hourlyRateMan: rate };
-    localStorage.setItem(LS_COST_KEY, JSON.stringify(costConfig));
-    renderAll();
-    renderClaimReportModal();
-    document.getElementById('claimCopyMsg').textContent = `단가(UPH ${uph}, ${rate}만원/h)가 저장·반영되었습니다.`;
-  }
-});
-document.getElementById('printClaimReportBtn').addEventListener('click', () => window.print());
-document.getElementById('copyClaimTextBtn').addEventListener('click', copyClaimSummaryText);
-
-// 기존 KPI 카드 클릭 시 claimFilter 해제
-document.querySelectorAll('[data-status-filter]').forEach((card) => {
-  card.addEventListener('click', () => { state.claimFilter = ''; renderAll(); });
-});
-
-loadCostConfig();
 bootstrap();
