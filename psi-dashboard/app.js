@@ -507,37 +507,37 @@ function renderPnList(list) {
     }
 
     // 최초 이탈 시점 컬럼 텍스트
-    let onsetHtml = `<span class="mono" style="font-size: 11px; color: var(--text-muted);">정상</span>`;
+    let onsetHtml = `<span class="mono" style="font-size: 13px; color: var(--text-muted);">정상</span>`;
     if (x.status === 'DROP_EXCLUDED') {
-      onsetHtml = `<span class="mono" style="font-size: 11px; color: var(--text-muted);">제외품번</span>`;
+      onsetHtml = `<span class="mono" style="font-size: 13px; color: var(--text-muted);">제외품번</span>`;
     } else if (x.firstDevIdx >= 0 && dates[x.firstDevIdx]) {
       const d = dates[x.firstDevIdx];
       if (x.status === 'SURGE') {
         const breachTxt = x.breachTotalIdx >= 0 && dates[x.breachTotalIdx]
-          ? `<div style="font-size: 10.5px; color: var(--error); font-weight: 700;">${dates[x.breachTotalIdx].label} 총물동돌파</div>`
+          ? `<div style="font-size: 12px; color: var(--error); font-weight: 700;">${dates[x.breachTotalIdx].label} 총물동돌파</div>`
           : '';
-        onsetHtml = `<div class="mono" style="font-size: 11.5px; font-weight: 700; color: var(--error);">${d.label}(${d.dow})~ 급등</div>${breachTxt}`;
+        onsetHtml = `<div class="mono" style="font-size: 13.5px; font-weight: 800; color: var(--error);">${d.label}(${d.dow})~ 급등</div>${breachTxt}`;
       } else if (x.status === 'UNPLANNED') {
-        onsetHtml = `<div class="mono" style="font-size: 11.5px; font-weight: 700; color: var(--warning);">${d.label}(${d.dow}) 첫투입</div>`;
+        onsetHtml = `<div class="mono" style="font-size: 13.5px; font-weight: 800; color: var(--warning);">${d.label}(${d.dow}) 첫투입</div>`;
       } else if (x.status === 'DROP') {
-        onsetHtml = `<div class="mono" style="font-size: 11.5px; font-weight: 700; color: var(--drop);">${d.label}(${d.dow})~ 미달</div>`;
+        onsetHtml = `<div class="mono" style="font-size: 13.5px; font-weight: 800; color: var(--drop);">${d.label}(${d.dow})~ 미달</div>`;
       }
     } else if (x.firstWeekDev) {
-      onsetHtml = `<div class="mono" style="font-size: 11px; color: var(--text-muted);">${x.firstWeekDev.wk} 주간변동</div>`;
+      onsetHtml = `<div class="mono" style="font-size: 13px; color: var(--text-muted);">${x.firstWeekDev.wk} 주간변동</div>`;
     }
 
     let stockSub = '';
     if (x.isStockout) {
       if (x.stockoutIdx >= 0 && x.stockoutIdx <= 6) {
         const dLbl = dates[x.stockoutIdx]?.label || `D+${x.stockoutIdx}`;
-        stockSub = `<span class="mono" style="color: var(--error); font-weight: 700; font-size: 11px;">${dLbl}결품</span>`;
+        stockSub = `<span class="mono" style="color: var(--error); font-weight: 700; font-size: 12.5px;">${dLbl}결품</span>`;
       } else {
-        stockSub = `<span class="mono" style="color: var(--error); font-size: 11px;">${fmtSigned(x.balance)}</span>`;
+        stockSub = `<span class="mono" style="color: var(--error); font-size: 12.5px; font-weight: 700;">${fmtSigned(x.balance)}</span>`;
       }
     } else if (x.status === 'DROP' && x.stockQ > x.live31 * 1.5 && x.stockQ > 1000) {
-      stockSub = `<span class="mono" style="color: var(--drop); font-size: 11px;">과잉재고</span>`;
+      stockSub = `<span class="mono" style="color: var(--drop); font-size: 12.5px; font-weight: 700;">과잉재고</span>`;
     } else {
-      stockSub = `<span class="mono" style="color: var(--text-muted); font-size: 11px;">충분</span>`;
+      stockSub = `<span class="mono" style="color: var(--text-muted); font-size: 12.5px;">충분</span>`;
     }
 
     const useQtyBar = state.sortBy === 'ABS_DIFF';
@@ -555,40 +555,40 @@ function renderPnList(list) {
     const lineText = (x.lines && x.lines.length) ? x.lines.join(',') : '미배정';
     const ratioPct = Math.round((x.ratio || 0) * 100);
     const ratioBadgeClass = ratioPct !== 100 ? 'badge-ckd' : 'badge-neutral';
-    const ratioBadge = `<span class="badge ${ratioBadgeClass} mono" style="font-size: 10px; padding: 1px 5px;">비율 ${ratioPct}%</span>`;
+    const ratioBadge = `<span class="badge ${ratioBadgeClass} mono" style="font-size: 11.5px; padding: 2px 6px;">비율 ${ratioPct}%</span>`;
 
     return `
       <div class="pn-row ${isSel ? 'active-row' : ''}" data-pn="${x.pn}">
         <div class="truncate">
-          <div style="display: flex; align-items: center; gap: 5px;">
-            <span class="mono truncate" style="font-weight: 800; font-size: 12.5px;">${x.pn}</span>
+          <div style="display: flex; align-items: center; gap: 6px;">
+            <span class="mono truncate" style="font-weight: 800; font-size: 15px;">${x.pn}</span>
             ${ratioBadge}
           </div>
-          <div class="truncate" style="font-size: 11px; color: var(--text-muted);">${lineText} · ${x.model !== '0' ? x.model : x.cat}</div>
+          <div class="truncate" style="font-size: 12.5px; color: var(--text-muted); margin-top: 2px;">${lineText} · ${x.model !== '0' ? x.model : x.cat}</div>
         </div>
 
         <div class="text-right mono">
-          <div style="font-weight: 600;">${fmt(x.forecast31)}</div>
-          <div style="font-size: 10.5px; color: var(--text-muted);">비율적용</div>
+          <div style="font-weight: 700; font-size: 15.5px;">${fmt(x.forecast31)}</div>
+          <div style="font-size: 12px; color: var(--text-muted);">비율적용</div>
         </div>
 
         <div class="text-right">
           <button type="button" class="ckd-cell-btn mono ${x.isCkdManual ? 'is-manual' : ''}" data-focus-ckd="${x.pn}" title="클릭하여 월별 CKD 추가 발주수량 입력">
-            <span style="font-weight: 800; color: ${x.isCkdManual ? 'var(--ckd)' : 'var(--text-muted)'};">
+            <span style="font-weight: 800; font-size: 15.5px; color: ${x.isCkdManual ? 'var(--ckd)' : 'var(--text-muted)'};">
               ${x.isCkdManual ? `+${fmt(x.ckdAdd31)}` : '+0'}
             </span>
-            <span style="font-size: 10.5px; color: ${x.isCkdManual ? 'var(--ckd)' : 'var(--text-muted)'};">
+            <span style="font-size: 12px; color: ${x.isCkdManual ? 'var(--ckd)' : 'var(--text-muted)'};">
               ${x.isCkdManual ? `📌 합계 ${fmt(x.ckd31)}` : '물동유지 ✎'}
             </span>
           </button>
         </div>
 
         <div class="text-right mono">
-          <div style="font-weight: 800;">${fmt(x.live31)}</div>
-          <div style="font-size: 10.5px; color: var(--text-muted);">비율적용</div>
+          <div style="font-weight: 800; font-size: 15.5px;">${fmt(x.live31)}</div>
+          <div style="font-size: 12px; color: var(--text-muted);">비율적용</div>
         </div>
 
-        <div style="display: flex; flex-direction: column; align-items: center; gap: 3px; padding: 0 3px;">
+        <div style="display: flex; flex-direction: column; align-items: center; gap: 4px; padding: 0 4px;">
           ${badgeHtml}
           <div class="diverge-track">
             <div class="diverge-zero"></div>
@@ -597,7 +597,7 @@ function renderPnList(list) {
               : `<div class="diverge-fill" style="left: ${50 - halfPct}%; width: ${halfPct}%; background: ${barColor};"></div>`
             }
           </div>
-          <div class="mono" style="font-size: 11px; font-weight: 700; color: ${isPos ? (x.status === 'SURGE' || x.status === 'UNPLANNED' ? 'var(--error)' : 'var(--text-muted)') : 'var(--drop)'};">
+          <div class="mono" style="font-size: 13.5px; font-weight: 800; color: ${isPos ? (x.status === 'SURGE' || x.status === 'UNPLANNED' ? 'var(--error)' : 'var(--text-muted)') : 'var(--drop)'};">
             ${fmtSigned(x.diff)}개
           </div>
         </div>
@@ -607,7 +607,7 @@ function renderPnList(list) {
         </div>
 
         <div class="text-right mono">
-          <div style="font-weight: 700;">${fmt(x.stockQ)}</div>
+          <div style="font-weight: 800; font-size: 15.5px;">${fmt(x.stockQ)}</div>
           <div>${stockSub}</div>
         </div>
       </div>
@@ -766,19 +766,19 @@ function renderDetailInspector(item) {
 
   strip.innerHTML = `
     <div class="timeline-chip ${c1Class}">
-      <span style="font-size: 11px; font-weight: 700; color: var(--text-muted);">${c1Title}</span>
-      <strong class="mono" style="font-size: 13px;">${c1Val}</strong>
-      <span class="mono" style="font-size: 11px; color: var(--text-secondary);">${c1Sub}</span>
+      <span style="font-size: 12.5px; font-weight: 700; color: var(--text-muted);">${c1Title}</span>
+      <strong class="mono" style="font-size: 15px;">${c1Val}</strong>
+      <span class="mono" style="font-size: 12.5px; color: var(--text-secondary);">${c1Sub}</span>
     </div>
     <div class="timeline-chip ${c2Class}">
-      <span style="font-size: 11px; font-weight: 700; color: var(--text-muted);">${c2Title}</span>
-      <strong class="mono" style="font-size: 13px;">${c2Val}</strong>
-      <span class="mono" style="font-size: 11px; color: var(--text-secondary);">${c2Sub}</span>
+      <span style="font-size: 12.5px; font-weight: 700; color: var(--text-muted);">${c2Title}</span>
+      <strong class="mono" style="font-size: 15px;">${c2Val}</strong>
+      <span class="mono" style="font-size: 12.5px; color: var(--text-secondary);">${c2Sub}</span>
     </div>
     <div class="timeline-chip ${c3Class}">
-      <span style="font-size: 11px; font-weight: 700; color: var(--text-muted);">${c3Title}</span>
-      <strong class="mono" style="font-size: 13px;">${c3Val}</strong>
-      <span class="mono" style="font-size: 11px; color: var(--text-secondary);">${c3Sub}</span>
+      <span style="font-size: 12.5px; font-weight: 700; color: var(--text-muted);">${c3Title}</span>
+      <strong class="mono" style="font-size: 15px;">${c3Val}</strong>
+      <span class="mono" style="font-size: 12.5px; color: var(--text-secondary);">${c3Sub}</span>
     </div>
   `;
 
@@ -795,9 +795,9 @@ function renderDetailInspector(item) {
   const ckdBox = document.getElementById('ckdMonthInputs');
   ckdBox.innerHTML = monthSpecs.map((m) => `
     <div class="ckd-month-card ${m.isMan ? 'manual-locked' : ''}">
-      <div style="display: flex; align-items: center; justify-content: space-between; font-size: 11.5px;">
-        <span style="font-weight: 700;">${m.label} CKD 추가 발주</span>
-        <span class="badge ${m.isMan ? 'badge-ckd' : 'badge-neutral'}" style="font-size: 10.5px; padding: 1px 6px;">
+      <div style="display: flex; align-items: center; justify-content: space-between; font-size: 13.5px;">
+        <span style="font-weight: 800;">${m.label} CKD 추가 발주</span>
+        <span class="badge ${m.isMan ? 'badge-ckd' : 'badge-neutral'}" style="font-size: 12px; padding: 2px 7px;">
           ${m.isMan ? `📌 +${fmt(m.addVal)} 고정` : '미입력 (물동유지)'}
         </span>
       </div>
@@ -806,9 +806,9 @@ function renderDetailInspector(item) {
           class="ckd-num-input mono" aria-label="${m.label} CKD 추가 발주수량" placeholder="0" />
         ${m.isMan ? `<button type="button" class="mini-reset-btn" data-reset-month="${m.key}" title="0으로 초기화 (3M 물동유지)">↺ 0</button>` : ''}
       </div>
-      <div class="mono" style="font-size: 11px; color: var(--text-muted); display: flex; justify-content: space-between;">
+      <div class="mono" style="font-size: 13px; color: var(--text-muted); display: flex; justify-content: space-between;">
         <span>3M ${fmt(m.fVal)} + CKD ${fmt(m.addVal)}</span>
-        <span style="color: ${m.isMan ? 'var(--ckd)' : 'var(--text-secondary)'}; font-weight: 700;">= 총 ${fmt(m.totalVal)}개</span>
+        <span style="color: ${m.isMan ? 'var(--ckd)' : 'var(--text-secondary)'}; font-weight: 800;">= 총 ${fmt(m.totalVal)}개</span>
       </div>
     </div>
   `).join('');
