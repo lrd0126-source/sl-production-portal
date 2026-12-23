@@ -281,31 +281,11 @@
               </div>
             </div>
 
-            <!-- 월별 CKD 발주수량 수동 입력 영역 -->
-            <div class="ckd-editor-box">
-              <div class="ckd-editor-head">
-                <div style="display: flex; align-items: center; gap: 7px; flex-wrap: wrap;">
-                  <span class="badge badge-ckd">📦 월별 CKD 추가 발주수량 (+가산)</span>
-                  <span style="font-size: 11.5px; color: var(--text-secondary);">
-                    입력한 CKD 수량이 <strong>3M 이동물동에 더해져(+)</strong> 총 기준물동이 됩니다. 미입력(0) 시 <strong>3M 물동수량을 자동 유지</strong>합니다.
-                  </span>
-                </div>
-                <div style="display: flex; align-items: center; gap: 8px;">
-                  <span id="detQuickNums" class="mono" style="font-size: 11.5px; color: var(--text-secondary);"></span>
-                  <button id="resetCurrentPnCkdBtn" type="button" class="mini-reset-btn">이 품번 CKD 초기화 (0)</button>
-                </div>
-              </div>
-
-              <div id="ckdMonthInputs" class="ckd-month-grid">
-                <!-- app.js에서 12월 / 1월 / 2월 CKD 입력 카드 렌더링 -->
-              </div>
-            </div>
-
           </div>
         </div>
       </div>
 
-      <!-- [하단] 품번별(B열) 실시간 이탈 랭킹 테이블 (클릭 시 상단 그래프 즉시 갱신!) -->
+      <!-- [중단] 품번별(B열) 실시간 이탈 랭킹 테이블 (클릭 시 상단 그래프 즉시 갱신!) -->
       <div class="panel-card">
         <div class="panel-header">
           <div>
@@ -327,6 +307,31 @@
 
         <div id="pnListContainer" class="radar-list">
           <!-- app.js에서 렌더링 -->
+        </div>
+      </div>
+
+      <!-- [하단] 월별 CKD 발주수량 수동 입력 영역 -->
+      <div id="ckdEditorPanel" class="panel-card">
+        <div class="detail-body">
+          <div class="ckd-editor-box">
+            <div class="ckd-editor-head">
+              <div style="display: flex; align-items: center; gap: 7px; flex-wrap: wrap;">
+                <span class="badge badge-ckd">📦 월별 CKD 추가 발주수량 (+가산)</span>
+                <span id="ckdSelectedPnBadge" class="badge badge-neutral mono">-</span>
+                <span style="font-size: 11.5px; color: var(--text-secondary);">
+                  입력한 CKD 수량이 <strong>3M 이동물동에 더해져(+)</strong> 총 기준물동이 됩니다. 미입력(0) 시 <strong>3M 물동수량을 자동 유지</strong>합니다.
+                </span>
+              </div>
+              <div style="display: flex; align-items: center; gap: 8px;">
+                <span id="detQuickNums" class="mono" style="font-size: 11.5px; color: var(--text-secondary);"></span>
+                <button id="resetCurrentPnCkdBtn" type="button" class="mini-reset-btn">이 품번 CKD 초기화 (0)</button>
+              </div>
+            </div>
+
+            <div id="ckdMonthInputs" class="ckd-month-grid">
+              <!-- app.js에서 12월 / 1월 / 2월 CKD 입력 카드 렌더링 -->
+            </div>
+          </div>
         </div>
       </div>
 

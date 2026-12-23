@@ -917,20 +917,24 @@ function renderPnList(list) {
       state.selectedPn = rowEl.getAttribute('data-pn');
       renderAll();
 
-      // 품번 클릭 시 상단 그래프가 화면 위로 벗어나 있으면 부드럽게 보이도록 스크롤
-      const topPanel = document.getElementById('selectedPnPanel');
-      if (topPanel) {
-        const rect = topPanel.getBoundingClientRect();
-        if (rect.top < 50) {
-          topPanel.scrollIntoView({ behavior: 'smooth', block: 'start' });
-        }
-      }
-
       if (focusBtn) {
+        const ckdPanel = document.getElementById('ckdEditorPanel');
+        if (ckdPanel) {
+          ckdPanel.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+        }
         const firstInp = document.querySelector('#ckdMonthInputs input[data-month-key="m12"]');
         if (firstInp) {
           firstInp.focus();
           firstInp.select();
+        }
+      } else {
+        // 품번 클릭 시 상단 그래프가 화면 위로 벗어나 있으면 부드럽게 보이도록 스크롤
+        const topPanel = document.getElementById('selectedPnPanel');
+        if (topPanel) {
+          const rect = topPanel.getBoundingClientRect();
+          if (rect.top < 50) {
+            topPanel.scrollIntoView({ behavior: 'smooth', block: 'start' });
+          }
         }
       }
     });
@@ -1081,6 +1085,9 @@ function renderDetailInspector(item) {
       <span class="mono" style="font-size: 12.5px; color: var(--text-secondary);">${c3Sub}</span>
     </div>
   `;
+
+  const ckdPnBadge = document.getElementById('ckdSelectedPnBadge');
+  if (ckdPnBadge) ckdPnBadge.textContent = item.pn;
 
   document.getElementById('detQuickNums').textContent =
     `31일환산: 3M ${fmt(item.forecast31)} + CKD ${fmt(item.ckdAdd31)} = 총기준 ${fmt(item.ckd31)} · Live ${fmt(item.live31)}`;
