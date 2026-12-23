@@ -751,6 +751,19 @@ function renderAll() {
     state.selectedPn = selectedItem.pn;
   }
 
+  // 차트 ② P/N별 바로 선택 드롭다운 동기화 (필터된 목록 + 현재 선택 품번 보장)
+  const navList = filtered.length ? filtered : all;
+  window.__navPnList = navList.map((x) => x.pn);
+  const wfSel = document.getElementById('wfPnSelect');
+  if (wfSel) {
+    const hasSelectedInNav = selectedItem && navList.some((x) => x.pn === selectedItem.pn);
+    const optList = hasSelectedInNav || !selectedItem ? navList : [selectedItem, ...navList];
+    wfSel.innerHTML = optList.map((x) => {
+      const pTxt = x.activeBase31 > 0 ? `${x.pct >= 0 ? '+' : ''}${Math.round(x.pct * 100)}%` : '돌발';
+      return `<option value="${x.pn}" ${selectedItem && x.pn === selectedItem.pn ? 'selected' : ''}>${x.pn} (${pTxt})</option>`;
+    }).join('');
+  }
+
   renderPnList(filtered);
   if (selectedItem) {
     renderDetailInspector(selectedItem);
@@ -1475,13 +1488,19 @@ function renderPnWaterfall(item) {
   const svg = document.getElementById('pnWaterfallSvg');
   const headline = document.getElementById('wfVolatilityHeadline');
   const hoverBar = document.getElementById('wfHoverInfo');
+  const titleEl = document.getElementById('wfChartTitle');
+  const bandBadge = document.getElementById('wfSafeBandBadge');
   const W = 640, H = 250;
   const padL = 56, padR = 26, padT = 28, padB = 42;
   const plotW = W - padL - padR;
   const plotH = H - padT - padB;
 
-  const band = state.safeBand || 0.15;
+  // 경보 설정 구간(state.threshold)과 안전구간 자동 연동!
+  const band = state.threshold || 0.30;
   const bandPct = Math.round(band * 100);
+
+  if (titleEl) titleEl.textContent = `② [${item.pn}] 안전구간(±${bandPct}%) 이탈 그래프`;
+  if (bandBadge) bandBadge.textContent = `안전 ±${bandPct}%`;
 
   // 시계열 포인트 구성: W40 ~ W51 모든 배포 주차 + (수동 CKD 시 반영) + 현재 Live
   const wh = item.whScaled || [];
@@ -2327,8 +2346,28 @@ document.getElementById('closeUploadBtn').addEventListener('click', () => {
 document.getElementById('applyUploadBtn').addEventListener('click', handleCustomExcelUpload);
 document.getElementById('exportCsvBtn').addEventListener('click', exportCsv);
 
-document.getElementById('safeBandSelect').addEventListener('change', (e) => {
-  state.safeBand = Number(e.target.value) || 0.15;
+document.getElementById('wfPnSelect').addEventListener('change', (e) => {
+  if (e.target.value) {
+    state.selectedPn = e.target.value;
+    renderAll();
+  }
+});
+
+document.getElementById('wfPrevPnBtn').addEventListener('click', () => {
+  const list = window.__navPnList || [];
+  if (!list.length) return;
+  const idx = list.indexOf(state.selectedPn);
+  const nextIdx = idx <= 0 ? list.length - 1 : idx - 1;
+  state.selectedPn = list[nextIdx];
+  renderAll();
+});
+
+document.getElementById('wfNextPnBtn').addEventListener('click', () => {
+  const list = window.__navPnList || [];
+  if (!list.length) return;
+  const idx = list.indexOf(state.selectedPn);
+  const nextIdx = idx < 0 || idx >= list.length - 1 ? 0 : idx + 1;
+  state.selectedPn = list[nextIdx];
   renderAll();
 });
 

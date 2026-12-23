@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>3M 이동물동 · CKD 발주 · 데일리 Live 이탈 관제 현황판 | SL전자 생산팀</title>
-  <link rel="stylesheet" href="./styles.css?v=20261223e" />
+  <link rel="stylesheet" href="./styles.css?v=20261223f" />
 </head>
 <body>
 
@@ -78,12 +78,13 @@
           발주비율(D열) 적용
         </span>
 
-        <!-- 이탈 경보 임계치 -->
-        <select id="thresholdSelect" class="select-ctrl mono" title="상·하방 이탈 경보 기준(%)">
-          <option value="0.15">경보 ±15%</option>
-          <option value="0.20">경보 ±20%</option>
-          <option value="0.30" selected>경보 ±30%</option>
-          <option value="0.50">경보 ±50%</option>
+        <!-- 이탈 경보 및 안전구간 임계치 (차트 안전구간 자동 연동) -->
+        <select id="thresholdSelect" class="select-ctrl mono" title="상·하방 이탈 경보 및 안전구간(±%) 기준">
+          <option value="0.10">경보·안전 ±10%</option>
+          <option value="0.15">경보·안전 ±15%</option>
+          <option value="0.20">경보·안전 ±20%</option>
+          <option value="0.30" selected>경보·안전 ±30%</option>
+          <option value="0.50">경보·안전 ±50%</option>
         </select>
 
         <!-- 정렬 -->
@@ -240,19 +241,19 @@
                 </div>
               </div>
 
-              <!-- 차트 2: 물동 변동 추이 & ±15% 안전구간 이탈 그래프 -->
+              <!-- 차트 2: P/N별 물동 변동 추이 & 경보 연동 안전구간 이탈 그래프 -->
               <div class="panel-card" style="box-shadow: none;">
                 <div class="panel-header" style="padding: 9px 12px;">
                   <div>
-                    <h3 class="panel-title">② 물동 변동 추이 &amp; 안전구간 이탈 그래프 (W40~W51 → Live)</h3>
-                    <p id="wfVolatilityHeadline" class="panel-subtitle">파란 점선(±15% 안전구간)을 위·아래로 벗어난 시점을 한눈에 보여줍니다.</p>
+                    <h3 id="wfChartTitle" class="panel-title">② P/N별 안전구간 이탈 그래프 (W40~W51 → Live)</h3>
+                    <p id="wfVolatilityHeadline" class="panel-subtitle">파란 점선(경보 연동 안전구간)을 위·아래로 벗어난 시점을 한눈에 보여줍니다.</p>
                   </div>
-                  <select id="safeBandSelect" class="select-ctrl mono" style="padding: 4px 8px; font-size: 12px;" title="안전구간(±%) 범위 설정">
-                    <option value="0.10">안전구간 ±10%</option>
-                    <option value="0.15" selected>안전구간 ±15%</option>
-                    <option value="0.20">안전구간 ±20%</option>
-                    <option value="0.30">안전구간 ±30%</option>
-                  </select>
+                  <div style="display: flex; align-items: center; gap: 5px; flex-wrap: wrap;">
+                    <span id="wfSafeBandBadge" class="badge badge-drop mono" style="font-size: 11.5px;">안전 ±30%</span>
+                    <button id="wfPrevPnBtn" type="button" class="mini-reset-btn" title="이전 품번 그래프 보기">◀</button>
+                    <select id="wfPnSelect" class="select-ctrl mono" style="padding: 4px 8px; font-size: 12px; max-width: 175px;" title="그래프로 확인할 P/NO 선택"></select>
+                    <button id="wfNextPnBtn" type="button" class="mini-reset-btn" title="다음 품번 그래프 보기">▶</button>
+                  </div>
                 </div>
                 <div class="detail-body" style="padding: 10px 12px; gap: 8px;">
                   <div id="wfHoverInfo" class="hover-readout mono">
@@ -433,6 +434,6 @@
     </div>
   </div>
 
-  <script src="./app.js?v=20261223e"></script>
+  <script src="./app.js?v=20261223f"></script>
 </body>
 </html>
