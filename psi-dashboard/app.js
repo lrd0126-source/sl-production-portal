@@ -10,7 +10,7 @@
 
 const DATA_URL = './data/psi-data.json';
 const CKD_JSON_URL = './data/ckd-orders.json';
-const LS_CKD_KEY = 'sl_psi_ckd_overrides_v1';
+const LS_CKD_KEY = 'sl_psi_ckd_overrides_v2';
 const LS_THEME_KEY = 'sl_psi_theme_v1';
 
 // 하방 급감 이탈에서 제외할 품번 목록 (필요 시 여기에 품번 추가/삭제)
@@ -22,13 +22,13 @@ const DROP_EXCLUDED_PNS = new Set([
 let rawDataset = { meta: {}, dates: [], items: [] };
 let monthLabels = { m12: '12월', m01: '1월', m02: '2월' };
 
-// 품번별 수동 CKD 발주수량 저장소: { [pn]: { m12?: number, m01?: number, m02?: number, updatedAt?: string } }
+// 품번별 월간 CKD 추가(+가산) 발주수량 저장소: { [pn]: { m12?: number, m01?: number, m02?: number, updatedAt?: string } }
 let ckdOverrides = {};
 
 const state = {
   threshold: 0.30,
-  compareBase: 'CKD',   // 'CKD' = CKD발주수량 기준(미입력시 3M물동 동일) | '3M' = 순수 3M물동 기준
-  useRatioAdj: false,   // false = 원수량(엑셀 R·Q열 직결) | true = 발주비율(D열) 반영
+  compareBase: 'CKD',   // 'CKD' = (3M 물동 + CKD 발주) 합산 기준 | '3M' = 순수 3M 물동 기준
+  useRatioAdj: true,
   statusFilter: 'ALL',  // ALL | SURGE | UNPLANNED | DROP | STOCKOUT | CKD_MANUAL
   catFilter: 'ALL',
   lineFilter: 'ALL',
@@ -80,8 +80,11 @@ function saveLocalCkdOverrides() {
 
 function setManualCkd(pn, monthKey, rawValue) {
   const trimmed = String(rawValue ?? '').trim();
-  if (trimmed === '') {
-    // 빈 값 입력 시 해당 월 수동고정 해제 -> 3M 물동수량 자동 유지로 복귀
+  const numVal = trimmed === '' ? 0 : Math.max(0, Math.round(Number(trimmed.replace(/,/g, ''))));
+  if (!Number.isFinite(numVal)) return;
+
+  if (numVal === 0) {
+    // 0 또는 빈 값 입력 시 추가 CKD 해제 -> 3M 물동수량 유지
     if (ckdOverrides[pn]) {
       delete ckdOverrides[pn][monthKey];
       if (!hasAnyManualMonth(ckdOverrides[pn])) {
@@ -89,8 +92,6 @@ function setManualCkd(pn, monthKey, rawValue) {
       }
     }
   } else {
-    const numVal = Math.max(0, Math.round(Number(trimmed.replace(/,/g, ''))));
-    if (!Number.isFinite(numVal)) return;
     if (!ckdOverrides[pn]) ckdOverrides[pn] = {};
     ckdOverrides[pn][monthKey] = numVal;
     ckdOverrides[pn].updatedAt = new Date().toISOString().slice(0, 10);
@@ -183,19 +184,25 @@ function computeItems() {
     const f02 = Math.round(it.m02a ?? ((it.m02 || 0) * factor));
     const forecast31 = Math.round(f12 * w1 + f01 * w2);
 
-    // CKD 발주수량: 수동 입력값이 있으면 고정 유지, 없으면 발주비율 적용 3M 물동수량 유지!
+    // CKD 추가 발주수량(+가산): 수동 입력값이 있으면 3M 이동물동에 더해지고, 미입력(0) 시 3M 물동수량 유지!
     const ov = ckdOverrides[it.pn] || {};
-    const man12 = typeof ov.m12 === 'number' && Number.isFinite(ov.m12);
-    const man01 = typeof ov.m01 === 'number' && Number.isFinite(ov.m01);
-    const man02 = typeof ov.m02 === 'number' && Number.isFinite(ov.m02);
+    const man12 = typeof ov.m12 === 'number' && Number.isFinite(ov.m12) && ov.m12 > 0;
+    const man01 = typeof ov.m01 === 'number' && Number.isFinite(ov.m01) && ov.m01 > 0;
+    const man02 = typeof ov.m02 === 'number' && Number.isFinite(ov.m02) && ov.m02 > 0;
     const isCkdManual = man12 || man01 || man02;
 
-    const ckd12 = man12 ? ov.m12 : f12;
-    const ckd01 = man01 ? ov.m01 : f01;
-    const ckd02 = man02 ? ov.m02 : f02;
-    const ckd31 = Math.round(ckd12 * w1 + ckd01 * w2);
+    const ckdAdd12 = man12 ? ov.m12 : 0;
+    const ckdAdd01 = man01 ? ov.m01 : 0;
+    const ckdAdd02 = man02 ? ov.m02 : 0;
+    const ckdAdd31 = Math.round(ckdAdd12 * w1 + ckdAdd01 * w2);
 
-    // 이탈 비교 기준 (CKD 발주 기준 or 순수 3M 물동 기준)
+    // 총 기준물동 = 3M 이동물동 + CKD 추가 발주수량
+    const ckd12 = f12 + ckdAdd12;
+    const ckd01 = f01 + ckdAdd01;
+    const ckd02 = f02 + ckdAdd02;
+    const ckd31 = forecast31 + ckdAdd31;
+
+    // 이탈 비교 기준 ((3M + CKD) 합산 기준 or 순수 3M 물동 기준)
     const activeBase31 = state.compareBase === 'CKD' ? ckd31 : forecast31;
     const activeM1 = state.compareBase === 'CKD' ? ckd12 : f12;
     const activeM2 = state.compareBase === 'CKD' ? ckd01 : f01;
@@ -313,6 +320,7 @@ function computeItems() {
       factor,
       f12, f01, f02,
       forecast31,
+      ckdAdd12, ckdAdd01, ckdAdd02, ckdAdd31,
       ckd12, ckd01, ckd02,
       man12, man01, man02,
       isCkdManual,
@@ -565,10 +573,12 @@ function renderPnList(list) {
         </div>
 
         <div class="text-right">
-          <button type="button" class="ckd-cell-btn mono ${x.isCkdManual ? 'is-manual' : ''}" data-focus-ckd="${x.pn}" title="클릭하여 월별 CKD 발주수량 수동 입력">
-            <span style="font-weight: 800; color: ${x.isCkdManual ? 'var(--ckd)' : 'var(--text)'};">${fmt(x.ckd31)}</span>
+          <button type="button" class="ckd-cell-btn mono ${x.isCkdManual ? 'is-manual' : ''}" data-focus-ckd="${x.pn}" title="클릭하여 월별 CKD 추가 발주수량 입력">
+            <span style="font-weight: 800; color: ${x.isCkdManual ? 'var(--ckd)' : 'var(--text-muted)'};">
+              ${x.isCkdManual ? `+${fmt(x.ckdAdd31)}` : '+0'}
+            </span>
             <span style="font-size: 10.5px; color: ${x.isCkdManual ? 'var(--ckd)' : 'var(--text-muted)'};">
-              ${x.isCkdManual ? '📌 수동고정' : '물동유지 ✎'}
+              ${x.isCkdManual ? `📌 합계 ${fmt(x.ckd31)}` : '물동유지 ✎'}
             </span>
           </button>
         </div>
@@ -773,32 +783,32 @@ function renderDetailInspector(item) {
   `;
 
   document.getElementById('detQuickNums').textContent =
-    `비율적용 31일환산: 3M ${fmt(item.forecast31)} · CKD ${fmt(item.ckd31)} · Live ${fmt(item.live31)}`;
+    `31일환산: 3M ${fmt(item.forecast31)} + CKD ${fmt(item.ckdAdd31)} = 총기준 ${fmt(item.ckd31)} · Live ${fmt(item.live31)}`;
 
-  // 월별 CKD 발주수량 3칸 입력 UI 렌더링 (12월 / 1월 / 2월 — 발주비율 적용 기준)
+  // 월별 CKD 추가 발주수량 3칸 입력 UI 렌더링 (12월 / 1월 / 2월 — 3M 물동에 +가산)
   const monthSpecs = [
-    { key: 'm12', label: monthLabels.m12 || '12월', ckdVal: item.ckd12, fVal: item.f12, isMan: item.man12 },
-    { key: 'm01', label: monthLabels.m01 || '1월', ckdVal: item.ckd01, fVal: item.f01, isMan: item.man01 },
-    { key: 'm02', label: monthLabels.m02 || '2월', ckdVal: item.ckd02, fVal: item.f02, isMan: item.man02 },
+    { key: 'm12', label: monthLabels.m12 || '12월', addVal: item.ckdAdd12, fVal: item.f12, totalVal: item.ckd12, isMan: item.man12 },
+    { key: 'm01', label: monthLabels.m01 || '1월', addVal: item.ckdAdd01, fVal: item.f01, totalVal: item.ckd01, isMan: item.man01 },
+    { key: 'm02', label: monthLabels.m02 || '2월', addVal: item.ckdAdd02, fVal: item.f02, totalVal: item.ckd02, isMan: item.man02 },
   ];
 
   const ckdBox = document.getElementById('ckdMonthInputs');
   ckdBox.innerHTML = monthSpecs.map((m) => `
     <div class="ckd-month-card ${m.isMan ? 'manual-locked' : ''}">
       <div style="display: flex; align-items: center; justify-content: space-between; font-size: 11.5px;">
-        <span style="font-weight: 700;">${m.label} CKD 발주수량</span>
+        <span style="font-weight: 700;">${m.label} CKD 추가 발주</span>
         <span class="badge ${m.isMan ? 'badge-ckd' : 'badge-neutral'}" style="font-size: 10.5px; padding: 1px 6px;">
-          ${m.isMan ? '📌 수동고정' : '물동수량 유지'}
+          ${m.isMan ? `📌 +${fmt(m.addVal)} 고정` : '미입력 (물동유지)'}
         </span>
       </div>
       <div class="ckd-input-row">
-        <input type="number" min="0" step="1" data-month-key="${m.key}" value="${Math.round(m.ckdVal)}"
-          class="ckd-num-input mono" aria-label="${m.label} CKD 발주수량" />
-        ${m.isMan ? `<button type="button" class="mini-reset-btn" data-reset-month="${m.key}" title="3M 물동수량으로 복원">↺ 복원</button>` : ''}
+        <input type="number" min="0" step="1" data-month-key="${m.key}" value="${Math.round(m.addVal)}"
+          class="ckd-num-input mono" aria-label="${m.label} CKD 추가 발주수량" placeholder="0" />
+        ${m.isMan ? `<button type="button" class="mini-reset-btn" data-reset-month="${m.key}" title="0으로 초기화 (3M 물동유지)">↺ 0</button>` : ''}
       </div>
       <div class="mono" style="font-size: 11px; color: var(--text-muted); display: flex; justify-content: space-between;">
-        <span>3M ${m.label}(비율 ${ratioPct}%): ${fmt(m.fVal)}개</span>
-        ${m.isMan ? `<span style="color: var(--ckd); font-weight: 700;">(${fmtSigned(m.ckdVal - m.fVal)})</span>` : ''}
+        <span>3M ${fmt(m.fVal)} + CKD ${fmt(m.addVal)}</span>
+        <span style="color: ${m.isMan ? 'var(--ckd)' : 'var(--text-secondary)'}; font-weight: 700;">= 총 ${fmt(m.totalVal)}개</span>
       </div>
     </div>
   `).join('');

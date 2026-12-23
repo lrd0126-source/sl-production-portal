@@ -64,10 +64,10 @@
       </div>
 
       <div class="control-group">
-        <!-- 이탈 비교 기준 선택 (CKD 발주 vs 순수 3M 물동) -->
-        <div class="seg-group" title="CKD 발주수량은 수동 변경 전까지 3M 물동수량을 자동 유지합니다.">
-          <button id="baseCkdBtn" type="button" class="seg-btn active">기준: CKD발주(기본=물동)</button>
-          <button id="base3mBtn" type="button" class="seg-btn">기준: 순수 3M물동</button>
+        <!-- 이탈 비교 기준 선택 (3M+CKD 합산 vs 순수 3M만) -->
+        <div class="seg-group" title="CKD 발주수량은 3M 이동물동에 더해지는(+) 별도 물량입니다. 미입력(0) 시 3M 물동수량이 그대로 유지됩니다.">
+          <button id="baseCkdBtn" type="button" class="seg-btn active">기준: 3M + CKD 합산</button>
+          <button id="base3mBtn" type="button" class="seg-btn">기준: 순수 3M만</button>
         </div>
 
         <!-- 발주비율(D열) 상시 적용 표시 -->
@@ -232,14 +232,14 @@
             <div class="ckd-editor-box">
               <div class="ckd-editor-head">
                 <div style="display: flex; align-items: center; gap: 7px; flex-wrap: wrap;">
-                  <span class="badge badge-ckd">📦 월별 CKD 발주수량 수동 입력</span>
+                  <span class="badge badge-ckd">📦 월별 CKD 추가 발주수량 (+가산)</span>
                   <span style="font-size: 11.5px; color: var(--text-secondary);">
-                    수동으로 다음 발주수량을 바꾸기 전까지는 <strong>3M 이동물동 수량을 자동 유지</strong>합니다.
+                    입력한 CKD 수량이 <strong>3M 이동물동에 더해져(+)</strong> 총 기준물동이 됩니다. 미입력(0) 시 <strong>3M 물동수량을 자동 유지</strong>합니다.
                   </span>
                 </div>
                 <div style="display: flex; align-items: center; gap: 8px;">
                   <span id="detQuickNums" class="mono" style="font-size: 11.5px; color: var(--text-secondary);"></span>
-                  <button id="resetCurrentPnCkdBtn" type="button" class="mini-reset-btn">이 품번 물동수량 복원</button>
+                  <button id="resetCurrentPnCkdBtn" type="button" class="mini-reset-btn">이 품번 CKD 초기화 (0)</button>
                 </div>
               </div>
 
@@ -256,7 +256,7 @@
       <div class="panel-card">
         <div class="panel-header">
           <div>
-            <h2 class="panel-title">품번별(B열) 3M물동 · CKD발주 · Live 이탈 랭킹 (클릭 시 상단 그래프 즉시 표시)</h2>
+            <h2 class="panel-title">품번별(B열) (3M물동 + CKD발주) vs Live 이탈 랭킹 (클릭 시 상단 그래프 즉시 표시)</h2>
             <p class="panel-subtitle">원하는 파트넘버(P/NO) 행을 클릭하면 바로 위 그래프에 해당 품번의 이탈 시점과 주차별 변동 이력이 표시됩니다.</p>
           </div>
           <span id="filteredCountLabel" class="badge badge-neutral mono">표시 0건</span>
@@ -265,7 +265,7 @@
         <div class="radar-table-head">
           <div>P/NO (B열) · LINE</div>
           <div class="text-right">3M 물동</div>
-          <div class="text-right" style="color: var(--ckd)">CKD 발주</div>
+          <div class="text-right" style="color: var(--ckd)">+ CKD 발주</div>
           <div class="text-right">Live 계획</div>
           <div class="text-center">상·하방 이탈폭 (%)</div>
           <div class="text-center">최초 이탈 시점</div>
