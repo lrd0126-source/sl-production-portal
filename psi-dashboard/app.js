@@ -21,6 +21,22 @@ const IDB_STORE_META = 'meta_store';
 const EXCLUDED_PREFIXES = ['EAQ'];
 const EXCLUDED_PNS = new Set(['EAD61857211', 'EAD61857212', 'EAD61857213']);
 
+// FCST LOT 사이즈 6구간 정의 (1~50 / 51~100 / 101~500 / 501~1,000 / 1,001~5,000 / 5,001~)
+const FCST_LOT_BUCKETS = [
+  { id: '1_50', label: '1 ~ 50', min: 1, max: 50, accentVar: 'var(--lot-1)' },
+  { id: '51_100', label: '51 ~ 100', min: 51, max: 100, accentVar: 'var(--lot-2)' },
+  { id: '101_500', label: '101 ~ 500', min: 101, max: 500, accentVar: 'var(--lot-3)' },
+  { id: '501_1000', label: '501 ~ 1,000', min: 501, max: 1000, accentVar: 'var(--lot-4)' },
+  { id: '1001_5000', label: '1,001 ~ 5,000', min: 1001, max: 5000, accentVar: 'var(--lot-5)' },
+  { id: '5001_PLUS', label: '5,001 ~', min: 5001, max: Infinity, accentVar: 'var(--lot-6)' },
+];
+
+function getFcstLotBucket(qty) {
+  const v = Math.round(Number(qty) || 0);
+  if (v < 1) return null;
+  return FCST_LOT_BUCKETS.find((b) => v >= b.min && v <= b.max) || null;
+}
+
 let rawDataset = { meta: {}, dates: [], items: [] };
 let monthLabels = { m12: '12월', m01: '1월', m02: '2월' };
 let ckdOverrides = {};
@@ -33,6 +49,7 @@ const state = {
   compareBase: 'CKD',   // 'CKD' = (3M 물동 + CKD 발주) 합산 기준 | '3M' = 순수 3M 물동 기준
   useRatioAdj: true,
   statusFilter: 'ALL',  // ALL | SURGE | UNPLANNED | DROP | STOCKOUT | CKD_MANUAL
+  lotFilter: 'ALL',     // ALL | 1_50 | 51_100 | 101_500 | 501_1000 | 1001_5000 | 5001_PLUS
   catFilter: 'ALL',
   lineFilter: 'ALL',
   search: '',
@@ -527,6 +544,8 @@ function computeItems() {
       });
     }
 
+    const lotBucket = getFcstLotBucket(activeBase31);
+
     return {
       ...it,
       ratio,
@@ -539,6 +558,8 @@ function computeItems() {
       isCkdManual,
       ckd31,
       activeBase31,
+      lotBucketId: lotBucket ? lotBucket.id : 'ZERO',
+      lotBucketLabel: lotBucket ? lotBucket.label : 'FCST 0',
       live31,
       stockQ,
       diff,
@@ -687,6 +708,8 @@ function renderAll() {
     card.classList.toggle('active-card', f === state.statusFilter);
   });
 
+  renderFcstLotBoard(all, baseLabel);
+
   // 필터링
   const filtered = all.filter((x) => {
     if (state.onlyDodChanged && !x.hasDodChange) return false;
@@ -695,6 +718,7 @@ function renderAll() {
     if (state.statusFilter === 'DROP' && x.status !== 'DROP') return false;
     if (state.statusFilter === 'STOCKOUT' && !x.isStockout) return false;
     if (state.statusFilter === 'CKD_MANUAL' && !x.isCkdManual) return false;
+    if (state.lotFilter !== 'ALL' && x.lotBucketId !== state.lotFilter) return false;
     if (state.catFilter !== 'ALL' && x.cat !== state.catFilter) return false;
     if (state.lineFilter !== 'ALL' && !(x.lines || []).includes(state.lineFilter)) return false;
     if (state.search) {
@@ -741,7 +765,10 @@ function renderAll() {
     }
   });
 
-  document.getElementById('filteredCountLabel').textContent = `조건 일치 ${fmt(filtered.length)}건`;
+  const activeLot = FCST_LOT_BUCKETS.find((b) => b.id === state.lotFilter);
+  document.getElementById('filteredCountLabel').textContent = activeLot
+    ? `LOT ${activeLot.label} · 조건 일치 ${fmt(filtered.length)}건`
+    : `조건 일치 ${fmt(filtered.length)}건`;
 
   let selectedItem = all.find((x) => x.pn === state.selectedPn);
   if (!selectedItem && filtered.length > 0) {
@@ -769,6 +796,107 @@ function renderAll() {
   if (selectedItem) {
     renderDetailInspector(selectedItem);
   }
+}
+
+function renderFcstLotBoard(all, baseLabel) {
+  const grid = document.getElementById('lotBoardGrid');
+  const summaryEl = document.getElementById('lotBoardSummary');
+  const hintEl = document.getElementById('lotFilterHint');
+  const resetBtn = document.getElementById('resetLotFilterBtn');
+  if (!grid) return;
+
+  // 사업부/LINE 필터 범위와 연동하여 LOT 분포 집계 (상태/LOT 필터에는 독립 유지)
+  const scoped = all.filter((x) => {
+    if (state.catFilter !== 'ALL' && x.cat !== state.catFilter) return false;
+    if (state.lineFilter !== 'ALL' && !(x.lines || []).includes(state.lineFilter)) return false;
+    return true;
+  });
+
+  const fcstItems = scoped.filter((x) => x.activeBase31 > 0);
+  const zeroCount = scoped.length - fcstItems.length;
+  const totalFcstCount = fcstItems.length;
+  const totalFcstQty = fcstItems.reduce((s, x) => s + x.activeBase31, 0);
+
+  const scopeParts = [];
+  if (state.catFilter !== 'ALL') scopeParts.push(state.catFilter);
+  if (state.lineFilter !== 'ALL') scopeParts.push(`${state.lineFilter} 라인`);
+  const scopePrefix = scopeParts.length ? `[${scopeParts.join(' · ')}] ` : '';
+
+  if (summaryEl) {
+    summaryEl.textContent =
+      `${scopePrefix}${baseLabel} 31일 기준 · FCST 보유 ${fmt(totalFcstCount)}개 품번 (총 ${fmt(totalFcstQty)}개)` +
+      (zeroCount > 0 ? ` · FCST=0 제외 ${fmt(zeroCount)}개` : '');
+  }
+
+  const activeLot = FCST_LOT_BUCKETS.find((b) => b.id === state.lotFilter);
+  if (hintEl && resetBtn) {
+    if (activeLot) {
+      hintEl.textContent = `선택 구간: ${activeLot.label}`;
+      resetBtn.classList.remove('hidden');
+    } else {
+      hintEl.textContent = '구간 카드 클릭 시 해당 LOT 품번만 필터링';
+      resetBtn.classList.add('hidden');
+    }
+  }
+
+  grid.innerHTML = FCST_LOT_BUCKETS.map((b) => {
+    const sub = fcstItems.filter((x) => x.lotBucketId === b.id);
+    const cnt = sub.length;
+    const sumFcst = sub.reduce((s, x) => s + x.activeBase31, 0);
+    const sumLive = sub.reduce((s, x) => s + x.live31, 0);
+    const surgeCnt = sub.filter((x) => x.status === 'SURGE').length;
+    const dropCnt = sub.filter((x) => x.status === 'DROP').length;
+    const stockoutCnt = sub.filter((x) => x.isStockout).length;
+
+    const cntShare = totalFcstCount > 0 ? (cnt / totalFcstCount) * 100 : 0;
+    const volShare = totalFcstQty > 0 ? (sumFcst / totalFcstQty) * 100 : 0;
+    const barW = volShare > 0 ? Math.max(2, Math.min(100, volShare)) : 0;
+    const isActive = state.lotFilter === b.id;
+
+    return `
+      <button type="button" class="lot-card ${isActive ? 'active-card' : ''}" data-lot-filter="${b.id}" style="--lot-accent: ${b.accentVar};" title="${b.label} 구간 품번 필터링 (다시 클릭 시 해제)">
+        <div class="lot-card-head">
+          <span class="lot-range mono">${b.label}</span>
+          <span class="badge badge-neutral mono" style="font-size: 11.5px; padding: 2px 6px;">${cntShare.toFixed(1)}%</span>
+        </div>
+        <div class="lot-card-main">
+          <span class="lot-count mono">${fmt(cnt)}개</span>
+          <span class="lot-vol-share mono">물량 ${volShare.toFixed(1)}%</span>
+        </div>
+        <div class="lot-bar-track" aria-hidden="true">
+          <div class="lot-bar-fill" style="width: ${barW.toFixed(1)}%;"></div>
+        </div>
+        <div class="lot-card-vols mono">
+          <span>FCST <strong>${fmt(sumFcst)}</strong></span>
+          <span>Live <strong>${fmt(sumLive)}</strong></span>
+        </div>
+        <div class="lot-card-alerts mono">
+          <span style="color: ${surgeCnt > 0 ? 'var(--error)' : 'var(--text-muted)'};">▲${fmt(surgeCnt)}</span>
+          <span style="color: ${dropCnt > 0 ? 'var(--drop)' : 'var(--text-muted)'};">▼${fmt(dropCnt)}</span>
+          <span style="color: ${stockoutCnt > 0 ? 'var(--warning)' : 'var(--text-muted)'};">부족 ${fmt(stockoutCnt)}</span>
+        </div>
+      </button>
+    `;
+  }).join('');
+
+  grid.querySelectorAll('[data-lot-filter]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const nextLot = btn.getAttribute('data-lot-filter');
+      if (state.lotFilter === nextLot) {
+        state.lotFilter = 'ALL';
+      } else {
+        state.lotFilter = nextLot;
+        if (state.statusFilter === 'UNPLANNED') {
+          state.statusFilter = 'ALL';
+        }
+        const curItem = all.find((x) => x.pn === state.selectedPn);
+        if (!curItem || curItem.lotBucketId !== nextLot) {
+          state.selectedPn = '';
+        }
+      }
+      renderAll();
+    });
+  });
 }
 
 function renderPnList(list) {
@@ -1765,7 +1893,7 @@ function applyBulkCkdPaste() {
 function exportCsv() {
   const all = computeItems().sort((a, b) => b.absDiff - a.absDiff);
   const header = [
-    '상태', 'P/NO(B열)', 'LINE(A열)', '구분', '모델', '발주비율',
+    '상태', 'P/NO(B열)', 'LINE(A열)', '구분', '모델', '발주비율', 'FCST_LOT구간',
     `3M_${monthLabels.m12}`, `3M_${monthLabels.m01}`, `3M_${monthLabels.m02}`, '3M_31일환산',
     'CKD입력상태', `CKD_${monthLabels.m12}`, `CKD_${monthLabels.m01}`, `CKD_${monthLabels.m02}`, 'CKD_31일환산',
     'Live계획(31일)', '기준대비이탈수량', '이탈률(%)', '총재고(Q열)', '과부족(Q-Live)', '재고소진예정일',
@@ -1783,6 +1911,7 @@ function exportCsv() {
       x.cat,
       x.model,
       x.ratio,
+      x.lotBucketLabel,
       x.f12, x.f01, x.f02, x.forecast31,
       x.isCkdManual ? '수동고정' : '물동유지',
       x.ckd12, x.ckd01, x.ckd02, x.ckd31,
@@ -2238,6 +2367,7 @@ document.querySelectorAll('[data-status-filter]').forEach((card) => {
       state.sortBy = 'DROP_QTY';
     } else if (nextFilter === 'ALL' || nextFilter === 'UNPLANNED') {
       state.sortBy = 'ABS_DIFF';
+      state.lotFilter = 'ALL';
     } else if (nextFilter === 'STOCKOUT') {
       state.sortBy = 'DDAY';
     } else if (nextFilter === 'CKD_MANUAL') {
@@ -2248,6 +2378,14 @@ document.querySelectorAll('[data-status-filter]').forEach((card) => {
     renderAll();
   });
 });
+
+const resetLotFilterBtn = document.getElementById('resetLotFilterBtn');
+if (resetLotFilterBtn) {
+  resetLotFilterBtn.addEventListener('click', () => {
+    state.lotFilter = 'ALL';
+    renderAll();
+  });
+}
 
 // CKD 일괄관리 모달 이벤트
 document.getElementById('openCkdModalBtn').addEventListener('click', () => {

@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>3M 이동물동 · CKD 발주 · 데일리 Live 이탈 관제 현황판 | SL전자 생산팀</title>
-  <link rel="stylesheet" href="./styles.css?v=20261223h" />
+  <link rel="stylesheet" href="./styles.css?v=20261223i" />
 </head>
 <body>
 
@@ -182,6 +182,25 @@
         </div>
         <div id="kpiCkdManualCount" class="kpi-num mono" style="color: var(--ckd)">0</div>
         <div id="kpiCkdManualSub" class="kpi-sub mono">월별 CKD 발주 관리 중</div>
+      </div>
+    </section>
+
+    <!-- FCST LOT 사이즈별 구분 현황 보드 (클릭 시 해당 LOT 구간 품번 필터링) -->
+    <section class="lot-board-panel" aria-label="FCST LOT 사이즈별 구분 보드">
+      <div class="lot-board-head">
+        <div class="lot-board-title-group">
+          <span class="badge badge-neutral" style="background: var(--primary-bg); color: var(--primary); border-color: var(--primary-border);">
+            📦 FCST LOT 사이즈별 현황
+          </span>
+          <span id="lotBoardSummary" class="mono lot-board-summary">FCST 분포 계산 중...</span>
+        </div>
+        <div class="lot-board-actions">
+          <span id="lotFilterHint" class="lot-board-hint">구간 카드 클릭 시 해당 LOT 품번만 필터링</span>
+          <button id="resetLotFilterBtn" type="button" class="mini-reset-btn hidden">LOT 필터 해제 &times;</button>
+        </div>
+      </div>
+      <div id="lotBoardGrid" class="lot-grid">
+        <!-- app.js에서 1~50 / 51~100 / 101~500 / 501~1,000 / 1,001~5,000 / 5,001~ 6구간 카드 렌더링 -->
       </div>
     </section>
 
@@ -439,6 +458,6 @@
     </div>
   </div>
 
-  <script src="./app.js?v=20261223h"></script>
+  <script src="./app.js?v=20261223i"></script>
 </body>
 </html>

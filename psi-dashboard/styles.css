@@ -37,6 +37,13 @@
   --ckd-bg: #f0fdfa;
   --ckd-border: #99f6e4;
 
+  --lot-1: #475569;
+  --lot-2: #0284c7;
+  --lot-3: #0f766e;
+  --lot-4: #1d4ed8;
+  --lot-5: #6d28d9;
+  --lot-6: #c2410c;
+
   --chart-init: #475569;
   --radius-sm: 8px;
   --radius-md: 12px;
@@ -78,6 +85,13 @@
   --ckd: #2dd4bf;
   --ckd-bg: rgba(45, 212, 191, 0.14);
   --ckd-border: rgba(45, 212, 191, 0.4);
+
+  --lot-1: #94a3b8;
+  --lot-2: #38bdf8;
+  --lot-3: #2dd4bf;
+  --lot-4: #60a5fa;
+  --lot-5: #a78bfa;
+  --lot-6: #fb923c;
 
   --chart-init: #64748b;
   --shadow-sm: 0 2px 10px rgba(0, 0, 0, 0.3);
@@ -410,6 +424,174 @@ body {
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+
+/* FCST LOT Size Breakdown Board */
+.lot-board-panel {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  padding: 12px 14px;
+  box-shadow: var(--shadow-sm);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.lot-board-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.lot-board-title-group {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.lot-board-summary {
+  font-size: 12.5px;
+  color: var(--text-secondary);
+  font-weight: 600;
+}
+
+.lot-board-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.lot-board-hint {
+  font-size: 12px;
+  color: var(--text-muted);
+}
+
+.lot-grid {
+  display: grid;
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+  gap: 10px;
+}
+@media (max-width: 1200px) {
+  .lot-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+}
+@media (max-width: 640px) {
+  .lot-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+
+.lot-card {
+  position: relative;
+  overflow: hidden;
+  background: var(--surface-alt);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  padding: 11px 12px 10px;
+  cursor: pointer;
+  transition: transform 0.12s ease, border-color 0.12s ease, background 0.12s ease;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  text-align: left;
+  color: var(--text);
+  font-family: inherit;
+}
+.lot-card::before {
+  content: '';
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 3px;
+  background: var(--lot-accent, var(--primary));
+}
+.lot-card:hover {
+  transform: translateY(-1px);
+  border-color: var(--border-strong);
+  background: var(--surface);
+}
+.lot-card.active-card {
+  border: 2px solid var(--primary);
+  background: var(--primary-bg);
+  padding: 10px 11px 9px;
+}
+
+.lot-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px;
+}
+
+.lot-range {
+  font-size: 13.5px;
+  font-weight: 800;
+  color: var(--lot-accent, var(--text));
+  letter-spacing: -0.02em;
+}
+
+.lot-card-main {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.lot-count {
+  font-size: 24px;
+  font-weight: 800;
+  line-height: 1.15;
+  color: var(--text);
+}
+
+.lot-vol-share {
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--text-secondary);
+  white-space: nowrap;
+}
+
+.lot-bar-track {
+  width: 100%;
+  height: 5px;
+  border-radius: 999px;
+  background: var(--border);
+  overflow: hidden;
+}
+
+.lot-bar-fill {
+  height: 100%;
+  border-radius: 999px;
+  background: var(--lot-accent, var(--primary));
+  transition: width 0.25s ease;
+}
+
+.lot-card-vols {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  border-top: 1px solid var(--border);
+  padding-top: 6px;
+  font-size: 11.5px;
+  color: var(--text-muted);
+}
+
+.lot-card-vols strong {
+  color: var(--text-secondary);
+  font-weight: 700;
+}
+
+.lot-card-alerts {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  font-size: 11.5px;
+  font-weight: 700;
+  color: var(--text-muted);
 }
 
 /* Badges */
