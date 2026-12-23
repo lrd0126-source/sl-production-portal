@@ -70,11 +70,10 @@
           <button id="base3mBtn" type="button" class="seg-btn">기준: 순수 3M물동</button>
         </div>
 
-        <!-- 이원화 발주비율(D열) 적용 여부 -->
-        <div class="seg-group">
-          <button id="modeRawBtn" type="button" class="seg-btn active" title="PLAN_LIST 엑셀 R열(계획량)·Q열(총재고) 원수량 직결">원수량(R·Q열)</button>
-          <button id="modeAdjBtn" type="button" class="seg-btn" title="이원화 품번에 당사 발주비율(D열)을 곱한 배정수량 기준">발주비율(D열) 적용</button>
-        </div>
+        <!-- 발주비율(D열) 상시 적용 표시 -->
+        <span class="badge badge-ckd mono" style="padding: 5px 9px;" title="모든 3M 이동물동 및 데일리 Live 계획 수량에 발주비율(D열)이 자동 적용됩니다.">
+          발주비율(D열) 적용
+        </span>
 
         <!-- 이탈 경보 임계치 -->
         <select id="thresholdSelect" class="select-ctrl mono" title="상·하방 이탈 경보 기준(%)">
@@ -154,15 +153,111 @@
       </div>
     </section>
 
-    <!-- 메인 2단 관제 보드 (좌: 품번별 이탈·CKD·총재고 리스트 / 우: 선택 품번 CKD 입력 & 소진·워터폴 차트) -->
+    <!-- 메인 상하 관제 보드 (상단: 선택한 품번의 이탈 시점 그래프 & CKD 입력 / 하단: 품번별 이탈 랭킹 테이블) -->
     <section class="workspace-grid">
 
-      <!-- 좌측: 품번별(B열) 실시간 이탈 랭킹 테이블 -->
+      <!-- [상단] 선택 품번(P/NO) 이탈 시점 분석 & 그래프 영역 (품번 목록 바로 위!) -->
+      <div id="selectedPnPanel" class="detail-stack">
+
+        <!-- 선택 품번 요약 + 3대 이탈 시점 타임라인 + 월별 CKD 입력 -->
+        <div class="panel-card">
+          <div class="detail-body">
+            <div style="display: flex; flex-wrap: wrap; align-items: flex-start; justify-content: space-between; gap: 8px; border-bottom: 1px solid var(--border); padding-bottom: 10px;">
+              <div style="display: flex; flex-direction: column; gap: 4px;">
+                <div style="display: flex; flex-wrap: wrap; align-items: center; gap: 8px;">
+                  <span class="badge badge-neutral mono">선택 품번(P/NO)</span>
+                  <h2 id="detailPnTitle" class="mono" style="margin: 0; font-size: 19px; font-weight: 800;">-</h2>
+                  <span id="detailStatusBadge" class="badge badge-error">▲ 상방 급등</span>
+                  <span id="detailMetaBadges" style="font-size: 12px; color: var(--text-muted);"></span>
+                </div>
+                <div id="detailAlertSummary" style="font-size: 12px; color: var(--text-secondary); font-weight: 500;"></div>
+              </div>
+              <div style="display: flex; flex-wrap: wrap; align-items: center; gap: 8px;">
+                <span id="detPipeSummary" class="badge badge-neutral mono" style="font-weight: 600;">해외/국내 파이프라인 -</span>
+                <div id="detailStockoutPill" class="badge badge-error mono" style="padding: 5px 10px; font-size: 12px;">-</div>
+              </div>
+            </div>
+
+            <!-- 3개월 물동 대비 계획 이탈이 언제부터 시작됐는지 한눈에 보여주는 3대 타임라인 배너 -->
+            <div id="deviationTimelineStrip" class="deviation-timeline-strip">
+              <!-- app.js에서 렌더링 -->
+            </div>
+
+            <!-- 2열 나란히 그래프: ① 일자별 3M 물동 대비 계획 이탈 시점 상세 차트 / ② 주차별 3M 물동 변동 → Live 워터폴 -->
+            <div class="charts-2col">
+              <!-- 차트 1: 일자별 3M 물동 대비 누적/일일 계획 이탈 시점 추적 -->
+              <div class="panel-card" style="box-shadow: none;">
+                <div class="panel-header" style="padding: 9px 12px;">
+                  <div>
+                    <h3 class="panel-title">① 3M 물동 대비 일자별 계획 이탈 시점 추적 (12/23 ~ 01/22)</h3>
+                    <p class="panel-subtitle">누적 Live 계획선이 3M 물동 기준선에서 <strong>언제부터·얼마나</strong> 벗어나는지 상세히 표시합니다.</p>
+                  </div>
+                  <div style="display: flex; flex-wrap: wrap; gap: 8px; font-size: 11px; color: var(--text-muted);">
+                    <span><strong style="color: var(--error)">━</strong> 누적 Live</span>
+                    <span><strong style="color: var(--warning)">---</strong> 누적 3M 기준</span>
+                    <span><strong style="color: var(--primary)">■</strong> 일별 계획</span>
+                  </div>
+                </div>
+                <div class="detail-body" style="padding: 10px 12px; gap: 8px;">
+                  <div id="dailyHoverInfo" class="hover-readout mono">
+                    <span>날짜 막대에 마우스를 올리면 해당 일자의 3M 대비 누적 이탈률(%)과 수량이 표시됩니다.</span>
+                  </div>
+                  <div class="svg-scroll">
+                    <div class="svg-inner" style="min-width: 520px;">
+                      <svg id="dailyChartSvg" viewBox="0 0 700 250" style="width: 100%; height: auto; display: block;"></svg>
+                    </div>
+                  </div>
+                </div>
+              </div>
+
+              <!-- 차트 2: 주차별 3M 이동물동 배포 이력 → CKD 발주 → 현재 Live 변동 워터폴 -->
+              <div class="panel-card" style="box-shadow: none;">
+                <div class="panel-header" style="padding: 9px 12px;">
+                  <div>
+                    <h3 class="panel-title">② 주차별 3M 물동 변동 이력 (W40~W51) → Live 이탈</h3>
+                    <p id="wfVolatilityHeadline" class="panel-subtitle">어느 배포 주차부터 물동이 흔들렸고 Live에서 얼마나 이탈했는지 보여줍니다.</p>
+                  </div>
+                </div>
+                <div class="detail-body" style="padding: 10px 12px;">
+                  <div class="svg-scroll">
+                    <div class="svg-inner" style="min-width: 480px;">
+                      <svg id="pnWaterfallSvg" viewBox="0 0 620 250" style="width: 100%; height: auto; display: block;"></svg>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <!-- 월별 CKD 발주수량 수동 입력 영역 -->
+            <div class="ckd-editor-box">
+              <div class="ckd-editor-head">
+                <div style="display: flex; align-items: center; gap: 7px; flex-wrap: wrap;">
+                  <span class="badge badge-ckd">📦 월별 CKD 발주수량 수동 입력</span>
+                  <span style="font-size: 11.5px; color: var(--text-secondary);">
+                    수동으로 다음 발주수량을 바꾸기 전까지는 <strong>3M 이동물동 수량을 자동 유지</strong>합니다.
+                  </span>
+                </div>
+                <div style="display: flex; align-items: center; gap: 8px;">
+                  <span id="detQuickNums" class="mono" style="font-size: 11.5px; color: var(--text-secondary);"></span>
+                  <button id="resetCurrentPnCkdBtn" type="button" class="mini-reset-btn">이 품번 물동수량 복원</button>
+                </div>
+              </div>
+
+              <div id="ckdMonthInputs" class="ckd-month-grid">
+                <!-- app.js에서 12월 / 1월 / 2월 CKD 입력 카드 렌더링 -->
+              </div>
+            </div>
+
+          </div>
+        </div>
+      </div>
+
+      <!-- [하단] 품번별(B열) 실시간 이탈 랭킹 테이블 (클릭 시 상단 그래프 즉시 갱신!) -->
       <div class="panel-card">
         <div class="panel-header">
           <div>
-            <h2 class="panel-title">품번별(B열) 3M물동 · CKD발주 · Live 이탈 랭킹</h2>
-            <p class="panel-subtitle">행 클릭 시 우측 상세 차트 및 월별 CKD 발주수량 수동 입력창이 연동됩니다.</p>
+            <h2 class="panel-title">품번별(B열) 3M물동 · CKD발주 · Live 이탈 랭킹 (클릭 시 상단 그래프 즉시 표시)</h2>
+            <p class="panel-subtitle">원하는 파트넘버(P/NO) 행을 클릭하면 바로 위 그래프에 해당 품번의 이탈 시점과 주차별 변동 이력이 표시됩니다.</p>
           </div>
           <span id="filteredCountLabel" class="badge badge-neutral mono">표시 0건</span>
         </div>
@@ -172,7 +267,8 @@
           <div class="text-right">3M 물동</div>
           <div class="text-right" style="color: var(--ckd)">CKD 발주</div>
           <div class="text-right">Live 계획</div>
-          <div class="text-center">상·하방 이탈폭</div>
+          <div class="text-center">상·하방 이탈폭 (%)</div>
+          <div class="text-center">최초 이탈 시점</div>
           <div class="text-right">총재고(Q)</div>
         </div>
 
@@ -181,117 +277,6 @@
         </div>
       </div>
 
-      <!-- 우측: 선택 품번 CKD 발주수량 편집 + 일자별 Live/재고소진 차트 + 주간 워터폴 -->
-      <div class="detail-stack">
-
-        <!-- 선택 품번 요약 & 월별 CKD 발주수량 수동 입력 패널 -->
-        <div class="panel-card">
-          <div class="detail-body">
-            <div style="display: flex; flex-wrap: wrap; align-items: flex-start; justify-content: space-between; gap: 8px; border-bottom: 1px solid var(--border); padding-bottom: 10px;">
-              <div style="display: flex; flex-direction: column; gap: 4px;">
-                <div style="display: flex; flex-wrap: wrap; align-items: center; gap: 8px;">
-                  <span id="detailStatusBadge" class="badge badge-error">▲ 상방 급등</span>
-                  <h2 id="detailPnTitle" class="mono" style="margin: 0; font-size: 18px; font-weight: 800;">-</h2>
-                  <span id="detailMetaBadges" style="font-size: 12px; color: var(--text-muted);"></span>
-                </div>
-                <div id="detailAlertSummary" style="font-size: 12px; color: var(--text-secondary); font-weight: 500;"></div>
-              </div>
-              <div id="detailStockoutPill" class="badge badge-error mono" style="padding: 6px 10px; font-size: 12px;">-</div>
-            </div>
-
-            <!-- 월별 CKD 발주수량 수동 입력 영역 (핵심 요청 반영) -->
-            <div class="ckd-editor-box">
-              <div class="ckd-editor-head">
-                <div style="display: flex; align-items: center; gap: 7px; flex-wrap: wrap;">
-                  <span class="badge badge-ckd">📦 월별 CKD 발주수량 입력</span>
-                  <span style="font-size: 11.5px; color: var(--text-secondary);">
-                    수동으로 다음 발주수량을 바꾸기 전까지는 <strong>3M 이동물동 수량을 자동 유지</strong>합니다. (입력 후 Enter 또는 포커스 이동 시 즉시 고정·저장)
-                  </span>
-                </div>
-                <button id="resetCurrentPnCkdBtn" type="button" class="mini-reset-btn">이 품번 전체 물동수량 복원</button>
-              </div>
-
-              <div id="ckdMonthInputs" class="ckd-month-grid">
-                <!-- app.js에서 12월 / 1월 / 2월 CKD 입력 카드 렌더링 -->
-              </div>
-            </div>
-
-            <!-- 핵심 수치 4종 요약 -->
-            <div class="metric-4-grid">
-              <div class="metric-box">
-                <div class="metric-label">3M 이동물동 (31일 환산)</div>
-                <div id="det3mVal" class="metric-val mono">-</div>
-                <div id="det3mSub" class="metric-sub mono">12월 - / 1월 -</div>
-              </div>
-              <div class="metric-box" style="border-color: var(--ckd-border);">
-                <div class="metric-label" style="color: var(--ckd); font-weight: 700;">CKD 발주기준 (31일 환산)</div>
-                <div id="detCkdVal" class="metric-val mono" style="color: var(--ckd);">-</div>
-                <div id="detCkdSub" class="metric-sub mono">-</div>
-              </div>
-              <div class="metric-box">
-                <div class="metric-label">데일리 Live 합계 (R열)</div>
-                <div id="detLiveVal" class="metric-val mono">-</div>
-                <div id="detLiveSub" class="metric-sub mono">-</div>
-              </div>
-              <div class="metric-box">
-                <div class="metric-label">보유 총재고 (Q열) &amp; 선적</div>
-                <div id="detStockVal" class="metric-val mono">-</div>
-                <div id="detBalanceSub" class="metric-sub mono">-</div>
-              </div>
-            </div>
-
-            <div style="display: flex; flex-wrap: wrap; justify-content: space-between; gap: 8px; font-size: 11.5px; color: var(--text-muted); padding-top: 2px;">
-              <span id="detPipeOvs" class="mono">해외법인(필리핀·베트남): -</span>
-              <span id="detPipeDom" class="mono">국내·외주(서초·한화·협력사): -</span>
-            </div>
-          </div>
-        </div>
-
-        <!-- 차트 1: 일자별 Live 계획수량 (12/23 ~ 01/22) & 총재고(Q열) 소진 시뮬레이션 -->
-        <div class="panel-card">
-          <div class="panel-header">
-            <div>
-              <h3 class="panel-title">① 일자별 Live 계획수량 (12/23 ~ 01/22) &amp; 총재고(Q열) 소진 시뮬레이션</h3>
-              <p class="panel-subtitle">3M 일평균선 · CKD 발주 일평균선 대비 급등일과 총재고(Q열) 결품 예정일을 동시에 추적합니다.</p>
-            </div>
-            <div style="display: flex; flex-wrap: wrap; gap: 10px; font-size: 11.5px; color: var(--text-muted);">
-              <span><strong style="color: var(--primary)">■</strong> 정상 일계획</span>
-              <span><strong style="color: var(--error)">■</strong> 기준 초과일</span>
-              <span><strong style="color: var(--warning)">---</strong> 3M 일평균</span>
-              <span><strong style="color: var(--ckd)">━</strong> CKD 일평균</span>
-              <span><strong style="color: var(--success)">━</strong> 총재고(Q) 잔여선</span>
-            </div>
-          </div>
-          <div class="detail-body" style="padding-top: 10px;">
-            <div id="dailyHoverInfo" class="hover-readout mono">
-              <span>막대에 마우스를 올리면 일자별 Live 계획수량 및 예상 잔여 총재고가 표시됩니다.</span>
-            </div>
-            <div class="svg-scroll">
-              <div class="svg-inner">
-                <svg id="dailyChartSvg" viewBox="0 0 740 250" style="width: 100%; height: auto; display: block;"></svg>
-              </div>
-            </div>
-          </div>
-        </div>
-
-        <!-- 차트 2: 주간 3M 이동물동 배포 이력 → CKD 발주 → Live 변동 워터폴 -->
-        <div class="panel-card">
-          <div class="panel-header">
-            <div>
-              <h3 class="panel-title">② 주차별 3M 이동물동 변동 → CKD 발주 → 현재 Live 워터폴</h3>
-              <p id="wfVolatilityHeadline" class="panel-subtitle">고객사 배포 물동 흔들림과 CKD 발주 대비 Live 이탈폭을 한눈에 보여줍니다.</p>
-            </div>
-          </div>
-          <div class="detail-body" style="padding-top: 10px;">
-            <div class="svg-scroll">
-              <div class="svg-inner">
-                <svg id="pnWaterfallSvg" viewBox="0 0 740 240" style="width: 100%; height: auto; display: block;"></svg>
-              </div>
-            </div>
-          </div>
-        </div>
-
-      </div>
     </section>
   </main>
 

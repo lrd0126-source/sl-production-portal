@@ -173,15 +173,17 @@ function computeItems() {
   const w2 = m2Days / totalDays;
 
   return (rawDataset.items || []).map((it) => {
-    const factor = adj && it.in3m && it.ratio > 0 ? it.ratio : 1;
+    // 항상 발주비율(D열)이 적용된 수량만 사용 (미등록 돌발 품번은 비율 1.0)
+    const ratio = it.in3m ? (Number(it.ratio) || 0) : 1;
+    const factor = ratio;
 
-    // 3M 이동물동 월별 수량
-    const f12 = adj ? it.m12a : it.m12;
-    const f01 = adj ? it.m01a : it.m01;
-    const f02 = adj ? it.m02a : it.m02;
+    // 3M 이동물동 월별 수량 (발주비율 적용된 I·J·K열)
+    const f12 = Math.round(it.m12a ?? ((it.m12 || 0) * factor));
+    const f01 = Math.round(it.m01a ?? ((it.m01 || 0) * factor));
+    const f02 = Math.round(it.m02a ?? ((it.m02 || 0) * factor));
     const forecast31 = Math.round(f12 * w1 + f01 * w2);
 
-    // CKD 발주수량: 수동 입력값이 있으면 고정 유지, 없으면 3M 물동수량 유지!
+    // CKD 발주수량: 수동 입력값이 있으면 고정 유지, 없으면 발주비율 적용 3M 물동수량 유지!
     const ov = ckdOverrides[it.pn] || {};
     const man12 = typeof ov.m12 === 'number' && Number.isFinite(ov.m12);
     const man01 = typeof ov.m01 === 'number' && Number.isFinite(ov.m01);
@@ -195,6 +197,8 @@ function computeItems() {
 
     // 이탈 비교 기준 (CKD 발주 기준 or 순수 3M 물동 기준)
     const activeBase31 = state.compareBase === 'CKD' ? ckd31 : forecast31;
+    const activeM1 = state.compareBase === 'CKD' ? ckd12 : f12;
+    const activeM2 = state.compareBase === 'CKD' ? ckd01 : f01;
     const live31 = Math.round((it.r || 0) * factor);
     const stockQ = Math.round(it.q || 0);
 
@@ -214,22 +218,98 @@ function computeItems() {
     const balance = stockQ - live31;
     const isStockout = live31 > 0 && balance < 0;
 
+    // 일자별 발주비율 적용 Live 계획 + 누적 Live vs 누적 3M/CKD 기준선 + 이탈 시작일 정밀 추적
     let rem = stockQ;
     let stockoutIdx = -1;
-    const dailyScaled = (it.d || []).map((v, idx) => {
+    let runLive = 0;
+    let runBase = 0;
+    const dailyScaled = [];
+    const cumLive = [];
+    const cumBase = [];
+    let firstDevIdx = -1;
+    let firstDevType = '';
+    let breachTotalIdx = -1;
+
+    (it.d || []).forEach((v, idx) => {
       const dv = Math.round(v * factor);
+      dailyScaled.push(dv);
+      runLive += dv;
+      cumLive.push(runLive);
+
+      const dt = dates[idx];
+      const dayBasePace = dt && dt.month === firstMonth ? (activeM1 / 31) : (activeM2 / 31);
+      runBase += dayBasePace;
+      cumBase.push(Math.round(runBase));
+
       rem -= dv;
       if (stockoutIdx === -1 && dv > 0 && rem < 0) {
         stockoutIdx = idx;
       }
-      return dv;
+
+      // 3M 31일 총물동 100% 돌파 시점
+      if (breachTotalIdx === -1 && activeBase31 > 0 && runLive > activeBase31) {
+        breachTotalIdx = idx;
+      }
+
+      // 최초 계획 이탈 시작일 탐지
+      if (firstDevIdx === -1) {
+        if (status === 'UNPLANNED' && dv > 0) {
+          firstDevIdx = idx;
+          firstDevType = 'UNPLANNED';
+        } else if (status === 'SURGE') {
+          if (idx >= 2 && runBase > 0 && (runLive - runBase) / runBase >= th) {
+            firstDevIdx = idx;
+            firstDevType = 'SURGE_CUM';
+          }
+        } else if (status === 'DROP') {
+          if (idx >= 4 && runBase > 0 && (runLive - runBase) / runBase <= -th) {
+            firstDevIdx = idx;
+            firstDevType = 'DROP_CUM';
+          }
+        }
+      }
     });
+
+    // 상방 급등인데 누적은 후반에만 넘고 초반 일일 스파이크가 먼저였다면 첫 급등일로 보조 탐지
+    if (firstDevIdx === -1 && status === 'SURGE' && activeBase31 > 0) {
+      const avgDay = activeBase31 / totalDays;
+      const spikeIdx = dailyScaled.findIndex((dv) => dv > avgDay * (1 + th));
+      if (spikeIdx >= 0) {
+        firstDevIdx = spikeIdx;
+        firstDevType = 'SURGE_DAY';
+      }
+    }
+
     if (stockQ <= 0 && live31 > 0 && stockoutIdx === -1) {
       stockoutIdx = dailyScaled.findIndex((v) => v > 0);
     }
 
+    // 주차별 3M 물동 배포 이력(W40~W51) 중 최초 급변 주차(±15% 이상) 탐지
+    const whScaled = (it.wh || []).map(([wk, eq31]) => [wk, Math.round(eq31 * factor)]);
+    let firstWeekDev = null;
+    if (whScaled.length >= 2) {
+      const w0 = whScaled[0][1];
+      for (let i = 1; i < whScaled.length; i++) {
+        const [wk, val] = whScaled[i];
+        const prevVal = whScaled[i - 1][1];
+        const chgVsInit = w0 > 0 ? (val - w0) / w0 : (val > 0 ? 1 : 0);
+        const chgVsPrev = prevVal > 0 ? (val - prevVal) / prevVal : (val > 0 ? 1 : 0);
+        if (Math.abs(chgVsPrev) >= 0.15 || Math.abs(chgVsInit) >= 0.15) {
+          firstWeekDev = {
+            wk,
+            val,
+            prevVal,
+            pctVsInit: chgVsInit,
+            pctVsPrev: chgVsPrev,
+          };
+          break;
+        }
+      }
+    }
+
     return {
       ...it,
+      ratio,
       factor,
       f12, f01, f02,
       forecast31,
@@ -248,6 +328,13 @@ function computeItems() {
       isStockout,
       stockoutIdx,
       dailyScaled,
+      cumLive,
+      cumBase,
+      firstDevIdx,
+      firstDevType,
+      breachTotalIdx,
+      whScaled,
+      firstWeekDev,
     };
   });
 }
@@ -392,6 +479,7 @@ function renderPnList(list) {
     return;
   }
 
+  const dates = rawDataset.dates || [];
   const maxAbsDiff = Math.max(1000, ...list.slice(0, 50).map((x) => x.absDiff));
 
   container.innerHTML = list.map((x) => {
@@ -410,10 +498,30 @@ function renderPnList(list) {
       badgeHtml = `<span class="badge badge-neutral mono">${sp}</span>`;
     }
 
+    // 최초 이탈 시점 컬럼 텍스트
+    let onsetHtml = `<span class="mono" style="font-size: 11px; color: var(--text-muted);">정상</span>`;
+    if (x.status === 'DROP_EXCLUDED') {
+      onsetHtml = `<span class="mono" style="font-size: 11px; color: var(--text-muted);">제외품번</span>`;
+    } else if (x.firstDevIdx >= 0 && dates[x.firstDevIdx]) {
+      const d = dates[x.firstDevIdx];
+      if (x.status === 'SURGE') {
+        const breachTxt = x.breachTotalIdx >= 0 && dates[x.breachTotalIdx]
+          ? `<div style="font-size: 10.5px; color: var(--error); font-weight: 700;">${dates[x.breachTotalIdx].label} 총물동돌파</div>`
+          : '';
+        onsetHtml = `<div class="mono" style="font-size: 11.5px; font-weight: 700; color: var(--error);">${d.label}(${d.dow})~ 급등</div>${breachTxt}`;
+      } else if (x.status === 'UNPLANNED') {
+        onsetHtml = `<div class="mono" style="font-size: 11.5px; font-weight: 700; color: var(--warning);">${d.label}(${d.dow}) 첫투입</div>`;
+      } else if (x.status === 'DROP') {
+        onsetHtml = `<div class="mono" style="font-size: 11.5px; font-weight: 700; color: var(--drop);">${d.label}(${d.dow})~ 미달</div>`;
+      }
+    } else if (x.firstWeekDev) {
+      onsetHtml = `<div class="mono" style="font-size: 11px; color: var(--text-muted);">${x.firstWeekDev.wk} 주간변동</div>`;
+    }
+
     let stockSub = '';
     if (x.isStockout) {
       if (x.stockoutIdx >= 0 && x.stockoutIdx <= 6) {
-        const dLbl = rawDataset.dates[x.stockoutIdx]?.label || `D+${x.stockoutIdx}`;
+        const dLbl = dates[x.stockoutIdx]?.label || `D+${x.stockoutIdx}`;
         stockSub = `<span class="mono" style="color: var(--error); font-weight: 700; font-size: 11px;">${dLbl}결품</span>`;
       } else {
         stockSub = `<span class="mono" style="color: var(--error); font-size: 11px;">${fmtSigned(x.balance)}</span>`;
@@ -437,22 +545,27 @@ function renderPnList(list) {
         : (isPos ? (x.status === 'SURGE' ? 'var(--error)' : 'var(--text-muted)') : 'var(--drop)'));
 
     const lineText = (x.lines && x.lines.length) ? x.lines.join(',') : '미배정';
-    const ratioNote = (x.in3m && x.ratio > 0 && x.ratio !== 1) ? ` · ${Math.round(x.ratio * 100)}%` : '';
+    const ratioPct = Math.round((x.ratio || 0) * 100);
+    const ratioBadgeClass = ratioPct !== 100 ? 'badge-ckd' : 'badge-neutral';
+    const ratioBadge = `<span class="badge ${ratioBadgeClass} mono" style="font-size: 10px; padding: 1px 5px;">비율 ${ratioPct}%</span>`;
 
     return `
       <div class="pn-row ${isSel ? 'active-row' : ''}" data-pn="${x.pn}">
         <div class="truncate">
-          <div class="mono truncate" style="font-weight: 800; font-size: 12.5px;">${x.pn}</div>
-          <div class="truncate" style="font-size: 11px; color: var(--text-muted);">${lineText} · ${x.model !== '0' ? x.model : x.cat}${ratioNote}</div>
+          <div style="display: flex; align-items: center; gap: 5px;">
+            <span class="mono truncate" style="font-weight: 800; font-size: 12.5px;">${x.pn}</span>
+            ${ratioBadge}
+          </div>
+          <div class="truncate" style="font-size: 11px; color: var(--text-muted);">${lineText} · ${x.model !== '0' ? x.model : x.cat}</div>
         </div>
 
         <div class="text-right mono">
           <div style="font-weight: 600;">${fmt(x.forecast31)}</div>
-          <div style="font-size: 10.5px; color: var(--text-muted);">31일환산</div>
+          <div style="font-size: 10.5px; color: var(--text-muted);">비율적용</div>
         </div>
 
         <div class="text-right">
-          <button type="button" class="ckd-cell-btn mono ${x.isCkdManual ? 'is-manual' : ''}" data-focus-ckd="${x.pn}" title="클릭하여 우측 월별 CKD 발주수량 입력">
+          <button type="button" class="ckd-cell-btn mono ${x.isCkdManual ? 'is-manual' : ''}" data-focus-ckd="${x.pn}" title="클릭하여 월별 CKD 발주수량 수동 입력">
             <span style="font-weight: 800; color: ${x.isCkdManual ? 'var(--ckd)' : 'var(--text)'};">${fmt(x.ckd31)}</span>
             <span style="font-size: 10.5px; color: ${x.isCkdManual ? 'var(--ckd)' : 'var(--text-muted)'};">
               ${x.isCkdManual ? '📌 수동고정' : '물동유지 ✎'}
@@ -462,7 +575,7 @@ function renderPnList(list) {
 
         <div class="text-right mono">
           <div style="font-weight: 800;">${fmt(x.live31)}</div>
-          <div style="font-size: 10.5px; color: var(--text-muted);">R열 합계</div>
+          <div style="font-size: 10.5px; color: var(--text-muted);">비율적용</div>
         </div>
 
         <div style="display: flex; flex-direction: column; align-items: center; gap: 3px; padding: 0 3px;">
@@ -479,6 +592,10 @@ function renderPnList(list) {
           </div>
         </div>
 
+        <div class="text-center">
+          ${onsetHtml}
+        </div>
+
         <div class="text-right mono">
           <div style="font-weight: 700;">${fmt(x.stockQ)}</div>
           <div>${stockSub}</div>
@@ -492,6 +609,16 @@ function renderPnList(list) {
       const focusBtn = e.target.closest('[data-focus-ckd]');
       state.selectedPn = rowEl.getAttribute('data-pn');
       renderAll();
+
+      // 품번 클릭 시 상단 그래프가 화면 위로 벗어나 있으면 부드럽게 보이도록 스크롤
+      const topPanel = document.getElementById('selectedPnPanel');
+      if (topPanel) {
+        const rect = topPanel.getBoundingClientRect();
+        if (rect.top < 50) {
+          topPanel.scrollIntoView({ behavior: 'smooth', block: 'start' });
+        }
+      }
+
       if (focusBtn) {
         const firstInp = document.querySelector('#ckdMonthInputs input[data-month-key="m12"]');
         if (firstInp) {
@@ -504,14 +631,19 @@ function renderPnList(list) {
 }
 
 /* =========================================================================
- * 4. 선택 품번 상세 패널 (월별 CKD 발주 입력 + 일별 소진 차트 + 주간 워터폴)
+ * 4. 선택 품번 상세 패널 (상단 이탈 타임라인 + 2열 그래프 + 월별 CKD 발주 입력)
  * ========================================================================= */
 function renderDetailInspector(item) {
+  const dates = rawDataset.dates || [];
   document.getElementById('detailPnTitle').textContent = item.pn;
   const lineStr = (item.lines && item.lines.length) ? item.lines.join(', ') : '미배정';
-  const ratioStr = item.in3m ? `발주비율 ${Math.round(item.ratio * 100)}%` : '3M 미등록';
-  document.getElementById('detailMetaBadges').textContent =
-    `LINE: ${lineStr} · ${item.cat} (${item.model} / ${item.part}) · ${ratioStr}`;
+  const ratioPct = Math.round((item.ratio || 0) * 100);
+  const ratioHtml = item.in3m
+    ? `<span class="badge ${ratioPct !== 100 ? 'badge-ckd' : 'badge-neutral'} mono" style="margin-right: 6px;">발주비율 ${ratioPct}%</span>`
+    : `<span class="badge badge-warning mono" style="margin-right: 6px;">3M 미등록 (100%)</span>`;
+
+  document.getElementById('detailMetaBadges').innerHTML =
+    `${ratioHtml}LINE: ${lineStr} · ${item.cat} (${item.model} / ${item.part})`;
 
   const badge = document.getElementById('detailStatusBadge');
   const summary = document.getElementById('detailAlertSummary');
@@ -522,38 +654,128 @@ function renderDetailInspector(item) {
   if (item.status === 'SURGE') {
     badge.className = 'badge badge-error';
     badge.textContent = `▲ 상방 급등 (+${Math.round(item.pct * 100)}%)`;
-    summary.textContent = `${baseName}(${fmt(item.activeBase31)}개) 대비 데일리 Live 계획이 +${fmt(item.diff)}개 초과 편성되었습니다. CKD 긴급 입하·잔업·특근 점검이 필요합니다.`;
+    summary.textContent = `발주비율(${ratioPct}%) 적용 ${baseName} ${fmt(item.activeBase31)}개 대비 데일리 Live ${fmt(item.live31)}개 (+${fmt(item.diff)}개 초과).`;
   } else if (item.status === 'UNPLANNED') {
     badge.className = 'badge badge-warning';
     badge.textContent = '⚡ 무계획 돌발 편성';
-    summary.textContent = `${baseName}이 0개인 상태에서 데일리 Live 계획에 ${fmt(item.live31)}개가 돌발 잡혔습니다.`;
+    summary.textContent = `${baseName}이 0개인 상태에서 데일리 Live 계획에 ${fmt(item.live31)}개가 돌발 편성되었습니다.`;
   } else if (item.status === 'DROP') {
     badge.className = 'badge badge-drop';
     badge.textContent = `▼ 하방 급감 (${Math.round(item.pct * 100)}%)`;
-    summary.textContent = `${baseName}(${fmt(item.activeBase31)}개) 대비 데일리 Live 계획이 ${fmtSigned(item.diff)}개 급감했습니다. 기발주 CKD 및 보유재고(${fmt(item.stockQ)}개) 과잉·체화 위험이 있습니다.`;
+    summary.textContent = `발주비율(${ratioPct}%) 적용 ${baseName} ${fmt(item.activeBase31)}개 대비 데일리 Live ${fmt(item.live31)}개 (${fmtSigned(item.diff)}개 급감).`;
   } else if (item.status === 'DROP_EXCLUDED') {
     badge.className = 'badge badge-neutral';
     badge.textContent = `하방 급감 제외 품번 (${Math.round(item.pct * 100)}%)`;
-    summary.textContent = `하방 급감 이탈 경보 제외 대상 품번(DROP_EXCLUDED_PNS)으로 설정되어 하방 급감 집계에서 제외됩니다.`;
+    summary.textContent = `하방 급감 이탈 경보 제외 대상 품번(DROP_EXCLUDED_PNS)으로 설정되어 하방 집계에서 제외됩니다.`;
   } else {
     badge.className = 'badge badge-success';
     badge.textContent = `✓ 정상 범위 (${item.pct >= 0 ? '+' : ''}${Math.round(item.pct * 100)}%)`;
-    summary.textContent = `${baseName} 허용 범위(±${Math.round(state.threshold * 100)}%) 내에서 안정적으로 운영 중입니다.`;
+    summary.textContent = `발주비율(${ratioPct}%) 적용 ${baseName}(${fmt(item.activeBase31)}개) 허용 밴드(±${Math.round(state.threshold * 100)}%) 내 정상 운영 중.`;
   }
+
+  document.getElementById('detPipeSummary').textContent =
+    `해외 선적 ${fmt(item.sho)} / 잔량 ${fmt(item.poo)} · 국내 선적 ${fmt(item.shd)} / 잔량 ${fmt(item.pod)}`;
 
   const pill = document.getElementById('detailStockoutPill');
   if (item.isStockout) {
     const dday = item.stockoutIdx >= 0
-      ? `${rawDataset.dates[item.stockoutIdx]?.label}(D+${item.stockoutIdx}일) 재고소진`
+      ? `${dates[item.stockoutIdx]?.label}(D+${item.stockoutIdx}일) 재고소진`
       : '기간 내 재고부족';
     pill.className = 'badge badge-error mono';
-    pill.textContent = `🚨 ${dday} (${fmtSigned(item.balance)}개)`;
+    pill.textContent = `총재고(Q) ${fmt(item.stockQ)}개 · 🚨 ${dday} (${fmtSigned(item.balance)}개)`;
   } else {
     pill.className = 'badge badge-success mono';
-    pill.textContent = `✓ 총재고 커버 가능 (여유 +${fmt(item.balance)}개)`;
+    pill.textContent = `총재고(Q) ${fmt(item.stockQ)}개 · 커버가능 (+${fmt(item.balance)}개)`;
   }
 
-  // 월별 CKD 발주수량 3칸 입력 UI 렌더링 (12월 / 1월 / 2월)
+  // [핵심] 3개월 물동 대비 계획 이탈이 언제부터였는지 3대 타임라인 배너 렌더링
+  const strip = document.getElementById('deviationTimelineStrip');
+  const thPct = Math.round(state.threshold * 100);
+
+  // Chip 1: 일자별 최초 이탈 시작일
+  let c1Class = '';
+  let c1Title = '① 일자별 계획 이탈 시작일';
+  let c1Val = '허용범위(±' + thPct + '%) 내 정상';
+  let c1Sub = '31일 구간 내 급격한 누적 이탈 시점 없음';
+
+  if (item.firstDevIdx >= 0 && dates[item.firstDevIdx]) {
+    const dt = dates[item.firstDevIdx];
+    const cl = item.cumLive[item.firstDevIdx];
+    const cb = item.cumBase[item.firstDevIdx];
+    const cpct = cb > 0 ? Math.round(((cl - cb) / cb) * 100) : 100;
+    if (item.status === 'SURGE') {
+      c1Class = 'is-alert';
+      c1Val = `${dt.label} (${dt.dow}) 부터 상방 이탈 시작`;
+      c1Sub = `당일 시점 누적 Live ${fmt(cl)}개 vs 3M기준 ${fmt(cb)}개 (${cpct >= 0 ? '+' : ''}${cpct}%)`;
+    } else if (item.status === 'UNPLANNED') {
+      c1Class = 'is-warn';
+      c1Val = `${dt.label} (${dt.dow}) 무계획 첫 편성`;
+      c1Sub = `3M 물동 0개 상태에서 당일 ${fmt(item.dailyScaled[item.firstDevIdx])}개 투입 시작`;
+    } else if (item.status === 'DROP') {
+      c1Class = 'is-drop';
+      c1Val = `${dt.label} (${dt.dow}) 부터 하방 미달 시작`;
+      c1Sub = `당일 시점 누적 Live ${fmt(cl)}개 vs 3M기준 ${fmt(cb)}개 (${cpct}%)`;
+    }
+  }
+
+  // Chip 2: 3M 31일 총물동 100% 돌파 / 최종 소화율 시점
+  let c2Class = '';
+  let c2Title = '② 3M 물동 총량 돌파 / 소화 시점';
+  let c2Val = '';
+  let c2Sub = '';
+  if (item.breachTotalIdx >= 0 && dates[item.breachTotalIdx]) {
+    const bdt = dates[item.breachTotalIdx];
+    const remainDays = Math.max(0, (dates.length || 31) - 1 - item.breachTotalIdx);
+    c2Class = 'is-alert';
+    c2Val = `${bdt.label} (${bdt.dow}) 에 3M 총물동 100% 돌파!`;
+    c2Sub = `31일 물동(${fmt(item.activeBase31)}개) 조기 소진 · 잔여 ${remainDays}일간 +${fmt(item.diff)}개 초과`;
+  } else if (item.activeBase31 > 0) {
+    const fillPct = Math.round((item.live31 / item.activeBase31) * 100);
+    c2Class = item.status === 'DROP' ? 'is-drop' : '';
+    c2Val = `31일 종료 시점 기준물동 ${fillPct}% 소화`;
+    c2Sub = `Live ${fmt(item.live31)}개 / 3M기준 ${fmt(item.activeBase31)}개 (${fmtSigned(item.diff)}개)`;
+  } else {
+    c2Class = item.live31 > 0 ? 'is-warn' : '';
+    c2Val = `3M 기준물동 0개 · Live ${fmt(item.live31)}개`;
+    c2Sub = '신규 또는 3M 미반영 돌발 품번';
+  }
+
+  // Chip 3: 주차별 3M 배포 최초 변동 시점 (W40~W51)
+  let c3Class = '';
+  let c3Title = '③ 주간 3M 배포(W40~W51) 최초 급변 주차';
+  let c3Val = '주차별 변동 안정 (±15% 이내)';
+  let c3Sub = item.whScaled.length ? `${item.whScaled[0][0]}~${item.whScaled[item.whScaled.length - 1][0]} 이력 기준` : '과거 주간 배포 이력 없음';
+  if (item.firstWeekDev) {
+    const fw = item.firstWeekDev;
+    const pInit = Math.round(fw.pctVsInit * 100);
+    const pPrev = Math.round(fw.pctVsPrev * 100);
+    c3Class = 'is-warn';
+    c3Val = `${fw.wk} 배포부터 물동 급변 시작 (${pPrev >= 0 ? '+' : ''}${pPrev}%)`;
+    c3Sub = `전주 ${fmt(fw.prevVal)}개 → ${fw.wk} ${fmt(fw.val)}개 (최초 대비 ${pInit >= 0 ? '+' : ''}${pInit}%)`;
+  }
+
+  strip.innerHTML = `
+    <div class="timeline-chip ${c1Class}">
+      <span style="font-size: 11px; font-weight: 700; color: var(--text-muted);">${c1Title}</span>
+      <strong class="mono" style="font-size: 13px;">${c1Val}</strong>
+      <span class="mono" style="font-size: 11px; color: var(--text-secondary);">${c1Sub}</span>
+    </div>
+    <div class="timeline-chip ${c2Class}">
+      <span style="font-size: 11px; font-weight: 700; color: var(--text-muted);">${c2Title}</span>
+      <strong class="mono" style="font-size: 13px;">${c2Val}</strong>
+      <span class="mono" style="font-size: 11px; color: var(--text-secondary);">${c2Sub}</span>
+    </div>
+    <div class="timeline-chip ${c3Class}">
+      <span style="font-size: 11px; font-weight: 700; color: var(--text-muted);">${c3Title}</span>
+      <strong class="mono" style="font-size: 13px;">${c3Val}</strong>
+      <span class="mono" style="font-size: 11px; color: var(--text-secondary);">${c3Sub}</span>
+    </div>
+  `;
+
+  document.getElementById('detQuickNums').textContent =
+    `비율적용 31일환산: 3M ${fmt(item.forecast31)} · CKD ${fmt(item.ckd31)} · Live ${fmt(item.live31)}`;
+
+  // 월별 CKD 발주수량 3칸 입력 UI 렌더링 (12월 / 1월 / 2월 — 발주비율 적용 기준)
   const monthSpecs = [
     { key: 'm12', label: monthLabels.m12 || '12월', ckdVal: item.ckd12, fVal: item.f12, isMan: item.man12 },
     { key: 'm01', label: monthLabels.m01 || '1월', ckdVal: item.ckd01, fVal: item.f01, isMan: item.man01 },
@@ -575,7 +797,7 @@ function renderDetailInspector(item) {
         ${m.isMan ? `<button type="button" class="mini-reset-btn" data-reset-month="${m.key}" title="3M 물동수량으로 복원">↺ 복원</button>` : ''}
       </div>
       <div class="mono" style="font-size: 11px; color: var(--text-muted); display: flex; justify-content: space-between;">
-        <span>3M ${m.label} 물동: ${fmt(m.fVal)}개</span>
+        <span>3M ${m.label}(비율 ${ratioPct}%): ${fmt(m.fVal)}개</span>
         ${m.isMan ? `<span style="color: var(--ckd); font-weight: 700;">(${fmtSigned(m.ckdVal - m.fVal)})</span>` : ''}
       </div>
     </div>
@@ -602,151 +824,130 @@ function renderDetailInspector(item) {
 
   document.getElementById('resetCurrentPnCkdBtn').onclick = () => resetPnCkd(item.pn);
 
-  // 하단 4개 핵심 지표 카드
-  document.getElementById('det3mVal').textContent = `${fmt(item.forecast31)}개`;
-  document.getElementById('det3mSub').textContent =
-    `${monthLabels.m12} ${fmt(item.f12)} · ${monthLabels.m01} ${fmt(item.f01)} · ${monthLabels.m02} ${fmt(item.f02)}`;
-
-  document.getElementById('detCkdVal').textContent = `${fmt(item.ckd31)}개`;
-  document.getElementById('detCkdSub').textContent = item.isCkdManual
-    ? `📌 수동고정 (3M 대비 ${fmtSigned(item.ckd31 - item.forecast31)}개)`
-    : '3M 물동수량 자동 유지 중';
-
-  const activeDays = item.dailyScaled.filter((v) => v > 0).length;
-  const maxDaily = Math.max(0, ...item.dailyScaled);
-  document.getElementById('detLiveVal').textContent = `${fmt(item.live31)}개`;
-  document.getElementById('detLiveSub').textContent = `가동 ${activeDays}일 · 일최대 ${fmt(maxDaily)}개`;
-
-  document.getElementById('detStockVal').textContent = `${fmt(item.stockQ)}개`;
-  const balEl = document.getElementById('detBalanceSub');
-  balEl.textContent = `과부족(Q−Live): ${fmtSigned(item.balance)}개`;
-  balEl.style.color = item.balance < 0 ? 'var(--error)' : 'var(--success)';
-  balEl.style.fontWeight = '700';
-
-  document.getElementById('detPipeOvs').textContent =
-    `해외법인(필리핀·베트남): 선적중 ${fmt(item.sho)}개 / 발주잔량 ${fmt(item.poo)}개`;
-  document.getElementById('detPipeDom').textContent =
-    `국내·외주(서초·한화·협력사): 선적중 ${fmt(item.shd)}개 / 발주잔량 ${fmt(item.pod)}개`;
-
   renderDailyChart(item);
   renderPnWaterfall(item);
 }
 
 /* =========================================================================
- * 5. 차트 1(일자별 Live + CKD/3M 기준선 + 총재고 소진) & 차트 2(주간 워터폴)
+ * 5. 차트 1(3M 물동 대비 일자별 계획 이탈 시점 추적) & 차트 2(주간 3M 변동 워터폴)
  * ========================================================================= */
 function renderDailyChart(item) {
   const svg = document.getElementById('dailyChartSvg');
   const dates = rawDataset.dates || [];
   const n = dates.length || 31;
-  const W = 740, H = 250;
-  const padL = 46, padR = 48, padT = 26, padB = 44;
+  const W = 700, H = 250;
+  const padL = 52, padR = 24, padT = 30, padB = 42;
   const plotW = W - padL - padR;
   const plotH = H - padT - padB;
 
-  const dailyAvg3m = item.forecast31 / n;
-  const dailyAvgCkd = item.ckd31 / n;
-  const activeAvg = item.activeBase31 / n;
-  const upperBand = activeAvg * (1 + state.threshold);
-  const maxBar = Math.max(10, dailyAvg3m * 1.35, dailyAvgCkd * 1.35, ...item.dailyScaled) * 1.15;
-
-  let rem = item.stockQ;
-  const remSeries = item.dailyScaled.map((dv) => {
-    rem -= dv;
-    return rem;
-  });
-  const maxStock = Math.max(10, item.stockQ, ...remSeries) * 1.1;
-  const minStock = Math.min(0, ...remSeries);
-  const stockSpan = Math.max(10, maxStock - minStock);
-
-  const yBar = (v) => padT + plotH - (Math.max(0, v) / maxBar) * plotH;
-  const yStock = (v) => padT + plotH - ((v - minStock) / stockSpan) * plotH;
+  const maxCum = Math.max(10, item.activeBase31, ...item.cumLive, ...item.cumBase) * 1.14;
+  const maxDaily = Math.max(10, ...item.dailyScaled);
+  const yCum = (v) => padT + plotH - (Math.max(0, v) / maxCum) * plotH;
+  // 일일 막대는 하단 38% 높이로 은은하게 배치하여 누적 이탈선을 가리지 않도록 구성
+  const barMaxH = plotH * 0.36;
   const colW = plotW / n;
-  const barW = Math.max(6, colW * 0.64);
+  const barW = Math.max(5, colW * 0.56);
 
   let html = '';
 
-  for (let g = 0; g <= 3; g++) {
-    const val = (maxBar / 3) * g;
-    const gy = yBar(val);
+  // 수평 그리드
+  for (let g = 0; g <= 4; g++) {
+    const val = (maxCum / 4) * g;
+    const gy = yCum(val);
     html += `
       <line x1="${padL}" y1="${gy}" x2="${W - padR}" y2="${gy}" stroke="var(--border)" stroke-width="1" />
-      <text x="${padL - 6}" y="${gy + 4}" text-anchor="end" font-size="11.5" fill="var(--text-muted)">${fmt(val)}</text>
+      <text x="${padL - 6}" y="${gy + 4}" text-anchor="end" font-size="11" fill="var(--text-muted)">${fmt(val)}</text>
     `;
   }
 
-  if (minStock < 0) {
-    const zy = yStock(0);
-    html += `<line x1="${padL}" y1="${zy}" x2="${W - padR}" y2="${zy}" stroke="var(--error)" stroke-opacity="0.35" stroke-width="1" stroke-dasharray="2 2" />`;
-  }
-
-  // 3M 일평균 점선
-  if (dailyAvg3m > 0) {
-    const y3m = yBar(dailyAvg3m);
+  // 3M/CKD 31일 총물동 100% 수평 한계선
+  if (item.activeBase31 > 0) {
+    const yTotal = yCum(item.activeBase31);
     html += `
-      <line x1="${padL}" y1="${y3m}" x2="${W - padR}" y2="${y3m}" stroke="var(--warning)" stroke-width="1.5" stroke-dasharray="5 3" />
-      <text x="${padL + 6}" y="${Math.max(13, y3m - 4)}" font-size="11.5" font-weight="700" fill="var(--warning)">
-        3M 일평균 (${fmt(dailyAvg3m)}/일)
+      <line x1="${padL}" y1="${yTotal}" x2="${W - padR}" y2="${yTotal}" stroke="var(--warning)" stroke-opacity="0.65" stroke-width="1.2" stroke-dasharray="3 3" />
+      <text x="${padL + 5}" y="${Math.max(13, yTotal - 5)}" font-size="11" font-weight="700" fill="var(--warning)">
+        3M 31일 총물동 (${fmt(item.activeBase31)}개)
       </text>
     `;
   }
 
-  // 수동 CKD 입력 시 CKD 일평균 실선 추가 표시
-  if (item.isCkdManual && dailyAvgCkd > 0 && Math.round(dailyAvgCkd) !== Math.round(dailyAvg3m)) {
-    const yCkd = yBar(dailyAvgCkd);
-    html += `
-      <line x1="${padL}" y1="${yCkd}" x2="${W - padR}" y2="${yCkd}" stroke="var(--ckd)" stroke-width="1.8" stroke-dasharray="8 2" />
-      <text x="${W - padR - 6}" y="${Math.max(13, yCkd - 4)}" text-anchor="end" font-size="11.5" font-weight="700" fill="var(--ckd)">
-        📌 CKD 발주 일평균 (${fmt(dailyAvgCkd)}/일)
-      </text>
-    `;
+  // 누적 Live와 누적 3M 사이의 이탈 면적 음영 (이탈 시작일 이후 강조)
+  const areaColor = item.diff >= 0 ? 'var(--error)' : 'var(--drop)';
+  const startShadeIdx = item.firstDevIdx >= 0 ? item.firstDevIdx : 0;
+  if (n > 1 && (item.status === 'SURGE' || item.status === 'DROP' || item.status === 'UNPLANNED')) {
+    const topPts = [];
+    const botPts = [];
+    for (let i = startShadeIdx; i < n; i++) {
+      const cx = (padL + i * colW + colW / 2).toFixed(1);
+      topPts.push(`${cx},${yCum(item.cumLive[i]).toFixed(1)}`);
+      botPts.unshift(`${cx},${yCum(item.cumBase[i]).toFixed(1)}`);
+    }
+    html += `<polygon points="${topPts.concat(botPts).join(' ')}" fill="${areaColor}" fill-opacity="0.13" pointer-events="none" />`;
   }
 
-  // 일자별 Live 막대
+  // 하단 일별 Live 계획 막대 + X축 날짜 + 인터랙티브 호버 영역
   item.dailyScaled.forEach((dv, i) => {
     const cx = padL + i * colW + colW / 2;
     const bx = cx - barW / 2;
-    const by = yBar(dv);
-    const bh = Math.max(dv > 0 ? 3 : 0, padT + plotH - by);
-    const isSpike = (activeAvg > 0 && dv > upperBand) || (activeAvg === 0 && dv > 0);
-    const fill = isSpike ? 'var(--error)' : 'var(--primary)';
+    const bh = dv > 0 ? Math.max(3, (dv / maxDaily) * barMaxH) : 0;
+    const by = padT + plotH - bh;
     const dt = dates[i] || { label: `D${i + 1}`, dow: '' };
+    const isAfterDev = item.firstDevIdx >= 0 && i >= item.firstDevIdx;
+    const barFill = isAfterDev && item.status === 'SURGE'
+      ? 'var(--error)'
+      : (isAfterDev && item.status === 'DROP' ? 'var(--drop)' : 'var(--primary)');
 
     html += `
       <g class="daily-col" data-day-idx="${i}" style="cursor: pointer;">
         <rect x="${padL + i * colW}" y="${padT}" width="${colW}" height="${plotH + padB}" fill="transparent" />
         ${dt.isWeekend ? `<rect x="${padL + i * colW}" y="${padT}" width="${colW}" height="${plotH}" fill="var(--surface-tint)" />` : ''}
-        ${dv > 0 ? `<rect x="${bx}" y="${by}" width="${barW}" height="${bh}" rx="2.5" fill="${fill}" />` : ''}
+        ${dv > 0 ? `<rect x="${bx}" y="${by}" width="${barW}" height="${bh}" rx="2" fill="${barFill}" fill-opacity="0.32" />` : ''}
         ${(i % 3 === 0 || i === n - 1) ? `
-          <text x="${cx}" y="${padT + plotH + 16}" text-anchor="middle" font-size="11.5" fill="var(--text-muted)">${dt.label}</text>
-          <text x="${cx}" y="${padT + plotH + 30}" text-anchor="middle" font-size="11" fill="var(--text-muted)">${dt.dow}</text>
+          <text x="${cx}" y="${padT + plotH + 16}" text-anchor="middle" font-size="11" fill="var(--text-muted)">${dt.label}</text>
+          <text x="${cx}" y="${padT + plotH + 29}" text-anchor="middle" font-size="10.5" fill="var(--text-muted)">${dt.dow}</text>
         ` : ''}
       </g>
     `;
   });
 
-  // 총재고(Q) 소진 곡선
-  const pts = remSeries.map((rv, i) => {
-    const cx = padL + i * colW + colW / 2;
-    return `${cx.toFixed(1)},${yStock(rv).toFixed(1)}`;
-  }).join(' ');
-  html += `<polyline fill="none" stroke="var(--success)" stroke-width="2.2" points="${pts}" pointer-events="none" />`;
+  // 누적 3M/CKD 물동 기준선 (점선)
+  const basePts = item.cumBase.map((v, i) => `${(padL + i * colW + colW / 2).toFixed(1)},${yCum(v).toFixed(1)}`).join(' ');
+  html += `<polyline fill="none" stroke="var(--warning)" stroke-width="2" stroke-dasharray="6 4" points="${basePts}" pointer-events="none" />`;
 
-  html += `
-    <text x="${W - padR + 5}" y="${yStock(item.stockQ) + 4}" font-size="11.5" font-weight="700" fill="var(--success)">${fmt(item.stockQ)}</text>
-    <text x="${W - padR + 5}" y="${yStock(remSeries[n - 1]) + 4}" font-size="11.5" font-weight="700" fill="${remSeries[n - 1] < 0 ? 'var(--error)' : 'var(--success)'}">${fmt(remSeries[n - 1])}</text>
-  `;
+  // 누적 데일리 Live 계획선 (실선)
+  const liveLineColor = item.status === 'SURGE' || item.status === 'UNPLANNED'
+    ? 'var(--error)'
+    : (item.status === 'DROP' ? 'var(--drop)' : 'var(--primary)');
+  const livePts = item.cumLive.map((v, i) => `${(padL + i * colW + colW / 2).toFixed(1)},${yCum(v).toFixed(1)}`).join(' ');
+  html += `<polyline fill="none" stroke="${liveLineColor}" stroke-width="2.6" points="${livePts}" pointer-events="none" />`;
 
-  if (item.stockoutIdx >= 0 && item.stockoutIdx < n) {
-    const sx = padL + item.stockoutIdx * colW + colW / 2;
-    const sy = yStock(remSeries[item.stockoutIdx]);
-    const sLbl = dates[item.stockoutIdx]?.label || '';
-    const anchor = sx > W * 0.68 ? 'end' : (sx < W * 0.25 ? 'start' : 'middle');
+  // 마커 1: 최초 이탈 시작일 핀
+  if (item.firstDevIdx >= 0 && item.firstDevIdx < n) {
+    const fx = padL + item.firstDevIdx * colW + colW / 2;
+    const fy = yCum(item.cumLive[item.firstDevIdx]);
+    const fl = dates[item.firstDevIdx]?.label || '';
+    const fAnchor = fx > W * 0.72 ? 'end' : (fx < W * 0.24 ? 'start' : 'middle');
+    const pinColor = item.status === 'DROP' ? 'var(--drop)' : (item.status === 'UNPLANNED' ? 'var(--warning)' : 'var(--error)');
     html += `
-      <line x1="${sx}" y1="${padT}" x2="${sx}" y2="${padT + plotH}" stroke="var(--error)" stroke-width="1.5" stroke-dasharray="3 3" pointer-events="none" />
-      <circle cx="${sx}" cy="${sy}" r="4.5" fill="var(--error)" stroke="var(--surface)" stroke-width="1.5" pointer-events="none" />
-      <text x="${sx}" y="${padT - 7}" text-anchor="${anchor}" font-size="12" font-weight="700" fill="var(--error)">
-        🚨 ${sLbl} 총재고 소진
+      <line x1="${fx}" y1="${padT}" x2="${fx}" y2="${padT + plotH}" stroke="${pinColor}" stroke-width="1.4" stroke-dasharray="3 3" pointer-events="none" />
+      <circle cx="${fx}" cy="${fy}" r="4.5" fill="${pinColor}" stroke="var(--surface)" stroke-width="1.5" pointer-events="none" />
+      <text x="${fx}" y="${padT - 8}" text-anchor="${fAnchor}" font-size="11.5" font-weight="800" fill="${pinColor}">
+        📍 ${fl} 이탈시작
+      </text>
+    `;
+  }
+
+  // 마커 2: 3M 31일 총물동 100% 돌파일 핀 (이탈시작일과 3일 이상 떨어져 있을 때 별도 라벨)
+  if (item.breachTotalIdx >= 0 && item.breachTotalIdx < n) {
+    const bx = padL + item.breachTotalIdx * colW + colW / 2;
+    const by = yCum(item.cumLive[item.breachTotalIdx]);
+    const bl = dates[item.breachTotalIdx]?.label || '';
+    const closeToFirst = item.firstDevIdx >= 0 && Math.abs(item.breachTotalIdx - item.firstDevIdx) < 4;
+    const bAnchor = bx > W * 0.7 ? 'end' : 'middle';
+    html += `
+      <circle cx="${bx}" cy="${by}" r="5" fill="var(--error)" stroke="var(--surface)" stroke-width="1.8" pointer-events="none" />
+      <text x="${bx}" y="${closeToFirst ? Math.max(padT + 14, by - 10) : padT - 8}" text-anchor="${bAnchor}" font-size="11.5" font-weight="800" fill="var(--error)">
+        🔥 ${bl} 총물동돌파
       </text>
     `;
   }
@@ -754,18 +955,27 @@ function renderDailyChart(item) {
   svg.innerHTML = html;
 
   const hoverBar = document.getElementById('dailyHoverInfo');
+  const defaultIdx = item.firstDevIdx >= 0 ? item.firstDevIdx : n - 1;
+  const renderHoverText = (idx) => {
+    const dt = dates[idx] || { label: '', dow: '' };
+    const dv = item.dailyScaled[idx] || 0;
+    const cl = item.cumLive[idx] || 0;
+    const cb = item.cumBase[idx] || 0;
+    const cdiff = cl - cb;
+    const cpct = cb > 0 ? Math.round((cdiff / cb) * 100) : (cl > 0 ? 100 : 0);
+    const clr = cdiff > 0 ? 'var(--error)' : (cdiff < 0 ? 'var(--drop)' : 'var(--text-secondary)');
+    hoverBar.innerHTML = `
+      <strong>${dt.label} (${dt.dow})</strong>
+      <span>당일 Live: <strong>${fmt(dv)}개</strong></span>
+      <span>누적 Live <strong>${fmt(cl)}</strong> vs 누적 3M <strong>${fmt(cb)}</strong></span>
+      <span style="color: ${clr}; font-weight: 800;">누적이탈 ${fmtSigned(cdiff)}개 (${cpct >= 0 ? '+' : ''}${cpct}%)</span>
+    `;
+  };
+  renderHoverText(defaultIdx);
+
   svg.querySelectorAll('.daily-col').forEach((g) => {
     g.addEventListener('mouseenter', () => {
-      const idx = Number(g.getAttribute('data-day-idx'));
-      const dt = dates[idx] || { label: '', dow: '' };
-      const dv = item.dailyScaled[idx];
-      const rv = remSeries[idx];
-      const vsBase = dv - Math.round(activeAvg);
-      hoverBar.innerHTML = `
-        <strong>${dt.label} (${dt.dow})</strong>
-        <span>당일 Live: <strong>${fmt(dv)}개</strong> (기준 일평균 대비 ${fmtSigned(vsBase)}개)</span>
-        <span style="color: ${rv < 0 ? 'var(--error)' : 'var(--success)'}; font-weight: 700;">예상 잔여 총재고: ${fmt(rv)}개</span>
-      `;
+      renderHoverText(Number(g.getAttribute('data-day-idx')));
     });
   });
 }
@@ -773,25 +983,25 @@ function renderDailyChart(item) {
 function renderPnWaterfall(item) {
   const svg = document.getElementById('pnWaterfallSvg');
   const headline = document.getElementById('wfVolatilityHeadline');
-  const W = 740, H = 240;
-  const padL = 24, padR = 24, padT = 30, padB = 52;
+  const W = 620, H = 250;
+  const padL = 22, padR = 22, padT = 34, padB = 54;
   const plotW = W - padL - padR;
   const plotH = H - padT - padB;
 
-  const wh = (item.wh || []).map(([wk, eq31]) => [wk, Math.round(eq31 * item.factor)]);
+  const wh = item.whScaled || [];
   const steps = [];
 
   if (!wh.length) {
-    steps.push({ label: '3M 물동', sub: '미등록(0)', type: 'initial', val: 0, start: 0, end: 0, run: 0 });
+    steps.push({ label: '3M 물동', sub: '미등록(0)', type: 'initial', val: 0, start: 0, end: 0, run: 0, pctStr: '' });
     if (item.isCkdManual && item.ckd31 !== 0) {
-      steps.push({ label: 'CKD 발주', sub: '📌수동입력', type: 'ckd', val: item.ckd31, start: 0, end: item.ckd31, run: item.ckd31 });
+      steps.push({ label: 'CKD 발주', sub: '📌수동입력', type: 'ckd', val: item.ckd31, start: 0, end: item.ckd31, run: item.ckd31, pctStr: '' });
     }
     const prev = steps[steps.length - 1].run;
-    steps.push({ label: '당일 Live', sub: '돌발편성', type: 'delta', val: item.live31 - prev, start: prev, end: item.live31, run: item.live31, isLive: true });
-    steps.push({ label: '최종 Live', sub: '31일 합계', type: 'final', val: item.live31, start: 0, end: item.live31, run: item.live31 });
+    steps.push({ label: 'Live 이탈', sub: '돌발편성', type: 'delta', val: item.live31 - prev, start: prev, end: item.live31, run: item.live31, isLive: true, pctStr: '돌발' });
+    steps.push({ label: '현재 Live', sub: '31일 계획', type: 'final', val: item.live31, start: 0, end: item.live31, run: item.live31, pctStr: '' });
   } else {
     const initWk = wh[0];
-    steps.push({ label: `${initWk[0]} 최초`, sub: '3M 기준', type: 'initial', val: initWk[1], start: 0, end: initWk[1], run: initWk[1] });
+    steps.push({ label: `${initWk[0]} 최초`, sub: '3M 기준', type: 'initial', val: initWk[1], start: 0, end: initWk[1], run: initWk[1], pctStr: '' });
     let prev = initWk[1];
 
     const mids = wh.slice(1);
@@ -799,7 +1009,16 @@ function renderPnWaterfall(item) {
       const delta = val - prev;
       const isLast3m = idx === mids.length - 1;
       if (delta !== 0 || isLast3m) {
-        steps.push({ label: `${wk} 배포`, sub: delta === 0 ? '유지' : '주간변경', type: 'delta', val: delta, start: prev, end: val, run: val });
+        const p = prev > 0 ? Math.round((delta / prev) * 100) : 0;
+        steps.push({
+          label: `${wk} 배포`,
+          sub: delta === 0 ? '유지' : `${p >= 0 ? '+' : ''}${p}%`,
+          type: 'delta',
+          val: delta,
+          start: prev,
+          end: val,
+          run: val,
+        });
         prev = val;
       }
     });
@@ -807,18 +1026,19 @@ function renderPnWaterfall(item) {
     while (steps.length > 5) {
       const s1 = steps[1];
       const s2 = steps[2];
+      const mergedDelta = s1.val + s2.val;
+      const p = s1.start > 0 ? Math.round((mergedDelta / s1.start) * 100) : 0;
       steps.splice(1, 2, {
         label: s2.label,
-        sub: '누적조정',
+        sub: `${p >= 0 ? '+' : ''}${p}%`,
         type: 'delta',
-        val: s1.val + s2.val,
+        val: mergedDelta,
         start: s1.start,
         end: s2.end,
         run: s2.run,
       });
     }
 
-    // 수동 CKD 조정이 있는 경우 워터폴 중간 다리로 표시
     if (item.isCkdManual && item.ckd31 !== prev) {
       const ckdDelta = item.ckd31 - prev;
       steps.push({
@@ -834,9 +1054,10 @@ function renderPnWaterfall(item) {
     }
 
     const liveDelta = item.live31 - prev;
+    const livePct = prev > 0 ? Math.round((liveDelta / prev) * 100) : 100;
     steps.push({
       label: 'Live 이탈',
-      sub: item.isCkdManual ? 'CKD대비' : 'W51대비',
+      sub: `${livePct >= 0 ? '+' : ''}${livePct}%`,
       type: 'delta',
       val: liveDelta,
       start: prev,
@@ -847,7 +1068,7 @@ function renderPnWaterfall(item) {
 
     steps.push({
       label: '현재 Live',
-      sub: '31일 계획',
+      sub: '비율적용',
       type: 'final',
       val: item.live31,
       start: 0,
@@ -858,14 +1079,15 @@ function renderPnWaterfall(item) {
 
   const initVal = steps[0].val;
   const netChange = item.live31 - initVal;
+  const netPct = initVal > 0 ? Math.round((netChange / initVal) * 100) : 100;
   const grossSwing = steps.filter((s) => s.type === 'delta').reduce((acc, s) => acc + Math.abs(s.val), 0);
   headline.innerHTML =
-    `최초(${steps[0].label}) 대비 순변동은 <strong>${fmtSigned(netChange)}개</strong>이지만, 주간 변경 + Live 이탈로 <strong style="color: var(--error)">실제 흔들린 누적 물량은 ${fmt(grossSwing)}개</strong>입니다.`;
+    `최초(${steps[0].label}) 대비 <strong>${netPct >= 0 ? '+' : ''}${netPct}% (${fmtSigned(netChange)}개)</strong> · 주간 변동 포함 누적 흔들림 <strong style="color: var(--error)">${fmt(grossSwing)}개</strong>`;
 
-  const maxY = Math.max(10, ...steps.flatMap((s) => [s.start, s.end])) * 1.16;
+  const maxY = Math.max(10, ...steps.flatMap((s) => [s.start, s.end])) * 1.18;
   const yOf = (v) => padT + plotH - (Math.max(0, v) / maxY) * plotH;
   const colW = plotW / steps.length;
-  const barW = Math.min(54, colW * 0.58);
+  const barW = Math.min(48, colW * 0.56);
 
   let html = '';
   for (let g = 0; g <= 3; g++) {
@@ -919,9 +1141,9 @@ function renderPnWaterfall(item) {
       <g>
         ${s.isLive ? `<rect x="${cx - colW / 2 + 3}" y="${padT - 16}" width="${colW - 6}" height="${plotH + 20}" rx="6" fill="var(--error)" fill-opacity="0.07" stroke="var(--error)" stroke-opacity="0.3" stroke-dasharray="3 3" />` : ''}
         <rect x="${bx}" y="${y1}" width="${barW}" height="${bh}" rx="4" fill="${fill}" />
-        <text x="${cx}" y="${labelY}" text-anchor="middle" font-size="11.5" font-weight="700" fill="${txtColor}">${valText}</text>
-        <text x="${cx}" y="${padT + plotH + 17}" text-anchor="middle" font-size="11.5" font-weight="${s.isLive || s.type === 'ckd' ? '700' : '600'}" fill="${s.isLive ? 'var(--error)' : (s.type === 'ckd' ? 'var(--ckd)' : 'var(--text)')}">${s.label}</text>
-        <text x="${cx}" y="${padT + plotH + 33}" text-anchor="middle" font-size="11" fill="var(--text-muted)">${s.sub}</text>
+        <text x="${cx}" y="${labelY}" text-anchor="middle" font-size="11" font-weight="700" fill="${txtColor}">${valText}</text>
+        <text x="${cx}" y="${padT + plotH + 17}" text-anchor="middle" font-size="11" font-weight="${s.isLive || s.type === 'ckd' ? '700' : '600'}" fill="${s.isLive ? 'var(--error)' : (s.type === 'ckd' ? 'var(--ckd)' : 'var(--text)')}">${s.label}</text>
+        <text x="${cx}" y="${padT + plotH + 33}" text-anchor="middle" font-size="11" font-weight="${s.isLive ? '700' : '500'}" fill="${s.isLive ? 'var(--error)' : 'var(--text-muted)'}">${s.sub}</text>
       </g>
     `;
   });
@@ -1268,20 +1490,6 @@ document.getElementById('base3mBtn').addEventListener('click', () => {
   state.compareBase = '3M';
   document.getElementById('base3mBtn').classList.add('active');
   document.getElementById('baseCkdBtn').classList.remove('active');
-  renderAll();
-});
-
-document.getElementById('modeRawBtn').addEventListener('click', () => {
-  state.useRatioAdj = false;
-  document.getElementById('modeRawBtn').classList.add('active');
-  document.getElementById('modeAdjBtn').classList.remove('active');
-  renderAll();
-});
-
-document.getElementById('modeAdjBtn').addEventListener('click', () => {
-  state.useRatioAdj = true;
-  document.getElementById('modeAdjBtn').classList.add('active');
-  document.getElementById('modeRawBtn').classList.remove('active');
   renderAll();
 });
 
